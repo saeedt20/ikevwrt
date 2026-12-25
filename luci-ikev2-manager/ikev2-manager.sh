@@ -32,6 +32,18 @@ tunnel_dns_state="${IKEV2_TUNNEL_DNS_STATE:-$root/var/run/ikev2-tunnel-dns.state
 runtime_lib_dir="${IKEV2_RUNTIME_LIB_DIR:-$root/usr/libexec/ikev2-manager.d}"
 
 . "$runtime_lib_dir/actions.sh"
+if [ -r "$runtime_lib_dir/routing.sh" ]; then
+	. "$runtime_lib_dir/routing.sh"
+else
+	pbr_is_running() {
+		local pbr_init="${1:-/etc/init.d/pbr}"
+		[ -x "$pbr_init" ] || return 1
+		"$pbr_init" running >/dev/null 2>&1 && return 0
+		[ "$(uci -q get pbr.config.enabled 2>/dev/null || echo 0)" = 1 ] || return 1
+		nft list chain inet fw4 pbr_prerouting >/dev/null 2>&1 || return 1
+		ip -4 rule show 2>/dev/null | grep -Eq 'lookup pbr_[^[:space:]]+'
+	}
+fi
 devices_library=0
 if [ -r "$runtime_lib_dir/devices.sh" ]; then
 	. "$runtime_lib_dir/devices.sh"
@@ -1034,8 +1046,7 @@ widget_status_live() {
 	printf 'routing_paused=%s\n' "$(getv_default domains paused 0)"
 	printf 'routing_mode=%s\n' "$(getv_default domains routing_mode split)"
 	printf 'pbr=%s\n' \
-		"$([ -x "$root/etc/init.d/pbr" ] &&
-			"$root/etc/init.d/pbr" running && echo running || echo stopped)"
+		"$(pbr_is_running "$root/etc/init.d/pbr" && echo running || echo stopped)"
 	printf 'client_enabled=%s\n' "$(getv client enabled)"
 	if [ -d "$root/sys/class/net/ipsec-out" ]; then
 		printf 'interface_present=1\n'
@@ -1111,7 +1122,7 @@ overview() {
 	[ "$configured" = 1 ] && runtime_mode=managed || runtime_mode=unconfigured
 	read_health_status
 	printf 'health=%s\n' "$health_state"
-	printf 'pbr=%s\n' "$("$root/etc/init.d/pbr" running && echo running || echo stopped)"
+	printf 'pbr=%s\n' "$(pbr_is_running "$root/etc/init.d/pbr" && echo running || echo stopped)"
 	printf 'configured=%s\n' "$configured"
 	printf 'runtime_mode=%s\n' "$runtime_mode"
 	printf 'package_installed=%s\n' "$(package_installed luci-app-ikev2-manager && echo 1 || echo 0)"

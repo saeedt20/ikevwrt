@@ -18,6 +18,8 @@ mkdir -p \
 	"$tmp/bin"
 cp "$repo/ikev2-manager-runtime/lib/actions.sh" \
 	"$tmp/root/usr/libexec/ikev2-manager.d/actions.sh"
+cp "$repo/ikev2-manager-runtime/lib/routing.sh" \
+	"$tmp/root/usr/libexec/ikev2-manager.d/routing.sh"
 cp "$repo/ikev2-manager-runtime/lib/devices.sh" \
 	"$tmp/root/usr/libexec/ikev2-manager.d/devices.sh"
 
@@ -34,6 +36,7 @@ case "$command:$key" in
 	'show:pbr') echo 'pbr.legacy_exclude=policy' ;;
 	'show:ikev2-manager') echo 'ikev2-manager.device_test=device_policy' ;;
 	'get:ikev2-manager.device_test.route_mode') echo fullroute ;;
+	'get:pbr.config.enabled') echo 1 ;;
 	'get:pbr.legacy_exclude.name') echo 'VPN Exclude: 192.168.1.90' ;;
 	'get:pbr.legacy_exclude.enabled') echo 1 ;;
 	'get:pbr.legacy_exclude.src_addr') echo '192.168.1.90' ;;
@@ -59,12 +62,23 @@ esac
 EOF
 cat >"$tmp/bin/ip" <<'EOF'
 #!/bin/sh
-[ "$*" = '-4 route show table pbr_ikev2out' ] &&
-	echo 'unreachable default metric 32767'
+case "$*" in
+	'-4 route show table pbr_ikev2out')
+		echo 'unreachable default metric 32767'
+		;;
+	'-4 rule show')
+		[ "${TEST_PBR_ONESHOT_ACTIVE:-0}" = 1 ] &&
+			echo '30000: from all fwmark 0x50000/0xff0000 lookup pbr_ikev2out'
+		exit 0
+		;;
+esac
 EOF
 cat >"$tmp/bin/nft" <<'EOF'
 #!/bin/sh
 case "$*" in
+	'list chain inet fw4 pbr_prerouting')
+		[ "${TEST_PBR_ONESHOT_ACTIVE:-0}" = 1 ] && echo 'chain pbr_prerouting' || exit 1
+		;;
 	'list chain inet ikev2_device_policy dns_prerouting')
 		echo 'counter packets 1 bytes 64 redirect to :53 comment "ikev2-device:dns-enforce"'
 		;;
@@ -87,6 +101,7 @@ exit 0
 EOF
 cat >"$tmp/root/etc/init.d/pbr" <<'EOF'
 #!/bin/sh
+[ "${TEST_PBR_ONESHOT:-0}" != 1 ] || exit 1
 [ "$1" = running ]
 EOF
 cat >"$tmp/root/usr/libexec/ikev2-domain-router" <<'EOF'
@@ -219,6 +234,26 @@ cmp -s "$tmp/cache-1" "$tmp/cache-2" || {
 	exit 1
 }
 grep -qx 'interface_bytes_in=123456' "$tmp/cache-2"
+
+# Oneshot pbr 1.2.4+ (OpenWrt 25.12.7+): `/etc/init.d/pbr running` exits 1, so
+# widget-status must inspect live nft pbr_prerouting + ip rule state.
+TEST_PBR_ONESHOT=1 TEST_PBR_ONESHOT_ACTIVE=1 \
+PATH="$tmp/bin:$PATH" \
+IKEV2_ROOT="$tmp/root" \
+IKEV2_UCI_BIN="$tmp/bin/uci" \
+IKEV2_RUNTIME_LIB_DIR="$tmp/root/usr/libexec/ikev2-manager.d" \
+	sh "$repo/luci-ikev2-manager/ikev2-manager.sh" widget-status \
+	>"$tmp/oneshot-up"
+grep -qx 'pbr=running' "$tmp/oneshot-up"
+
+TEST_PBR_ONESHOT=1 TEST_PBR_ONESHOT_ACTIVE=0 \
+PATH="$tmp/bin:$PATH" \
+IKEV2_ROOT="$tmp/root" \
+IKEV2_UCI_BIN="$tmp/bin/uci" \
+IKEV2_RUNTIME_LIB_DIR="$tmp/root/usr/libexec/ikev2-manager.d" \
+	sh "$repo/luci-ikev2-manager/ikev2-manager.sh" widget-status \
+	>"$tmp/oneshot-down"
+grep -qx 'pbr=stopped' "$tmp/oneshot-down"
 
 printf '%s\n' 'status widget runtime tests OK'
 

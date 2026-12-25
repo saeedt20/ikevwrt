@@ -18,6 +18,7 @@ case "${1:-}:${2:-}" in
 	get:ikev2-manager.globals.configured) echo 1 ;;
 	get:ikev2-manager.client.enabled) echo 0 ;;
 	get:ikev2-manager.domains.engine) echo fakeip ;;
+	get:pbr.config.enabled) printf '%s\n' "${TEST_PBR_ENABLED:-1}" ;;
 	export:pbr) printf 'config pbr config\n\toption enabled 1\n' ;;
 	*) exit 1 ;;
 esac
@@ -29,6 +30,7 @@ case "$1" in
 reload) exit "${TEST_RELOAD_RC:-0}" ;;
 restart) : >"${TEST_PBR_STATE:-/tmp/test-pbr-state}"; exit 0 ;;
 running)
+	[ "${TEST_PBR_ONESHOT:-0}" != 1 ] || exit 1
 	[ "${TEST_RUNTIME_DOWN_UNTIL_RESTART:-0}" != 1 ] ||
 		[ -e "${TEST_PBR_STATE:-/tmp/test-pbr-state}" ]
 	;;
@@ -56,8 +58,22 @@ cat >"$tmp/bin/nft" <<'EOF'
 #!/bin/sh
 case "$*" in
 	'list chain inet fw4 forward') echo 'jump forward_lan' ;;
-	'list chain inet fw4 pbr_prerouting') echo 'chain pbr_prerouting' ;;
+	'list chain inet fw4 pbr_prerouting')
+		[ "${TEST_PBR_CHAIN_MISSING:-0}" != 1 ] || exit 1
+		echo 'chain pbr_prerouting'
+		;;
 	*) exit 1 ;;
+esac
+EOF
+cat >"$tmp/bin/ip" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'-4 rule show')
+		[ "${TEST_PBR_RULE_PRESENT:-0}" = 1 ] &&
+			echo '30000: from all fwmark 0x50000/0xff0000 lookup pbr_ikev2out'
+		exit 0
+		;;
+	*) exit 0 ;;
 esac
 EOF
 cat >"$tmp/bin/pbr-user" <<'EOF'
@@ -78,6 +94,10 @@ run_restart() {
 	TEST_DOMAIN_LOG="$tmp/domain.log" \
 	TEST_RELOAD_RC="${TEST_RELOAD_RC:-0}" \
 	TEST_RUNTIME_DOWN_UNTIL_RESTART="${TEST_RUNTIME_DOWN_UNTIL_RESTART:-0}" \
+	TEST_PBR_ONESHOT="${TEST_PBR_ONESHOT:-0}" \
+	TEST_PBR_ENABLED="${TEST_PBR_ENABLED:-1}" \
+	TEST_PBR_CHAIN_MISSING="${TEST_PBR_CHAIN_MISSING:-0}" \
+	TEST_PBR_RULE_PRESENT="${TEST_PBR_RULE_PRESENT:-0}" \
 	TEST_PBR_STATE="$tmp/pbr.state" \
 	IKEV2_PBR_RESTART_LOCK="$tmp/restart.lock" \
 	IKEV2_ACTION_LOCK="$tmp/action.lock" \
@@ -137,6 +157,21 @@ if TEST_RELOAD_RC=1 TEST_RUNTIME_DOWN_UNTIL_RESTART=1 run_restart; then
 fi
 if grep -Fxq restart "$tmp/pbr.log"; then
 	printf '%s\n' 'failed reload triggered a second PBR rebuild' >&2
+	exit 1
+fi
+
+# OpenWrt 25.12.7+ ships oneshot pbr 1.2.4+ where `/etc/init.d/pbr running`
+# always exits 1; active fw4 chain + ip rule must be recognized as running,
+# while a stopped oneshot service (missing chain or rule) must still fail.
+: >"$tmp/pbr.log"
+rm -f "$tmp/pbr.signature"
+TEST_PBR_ONESHOT=1 TEST_PBR_RULE_PRESENT=1 run_restart
+if TEST_PBR_ONESHOT=1 TEST_PBR_RULE_PRESENT=0 run_restart; then
+	printf '%s\n' 'stopped oneshot PBR without ip rule was accepted' >&2
+	exit 1
+fi
+if TEST_PBR_ONESHOT=1 TEST_PBR_RULE_PRESENT=1 TEST_PBR_CHAIN_MISSING=1 run_restart; then
+	printf '%s\n' 'stopped oneshot PBR without nft chain was accepted' >&2
 	exit 1
 fi
 

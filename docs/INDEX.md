@@ -155,7 +155,7 @@ those whole is cheap enough.
 281  write_extra_apply
 290  check_lists
 
-## ikev2-manager-runtime/ikev2-manager-system.sh - 3847 lines
+## ikev2-manager-runtime/ikev2-manager-system.sh - 3853 lines
 
 11  uci
 25  die
@@ -254,35 +254,35 @@ those whole is cheap enough.
 2465  dns_apply
 2664  dns_set_async
 2696  backup_uci_state
-2731  restore_uci_state
-2786  pbr_restart_checked
-2807  site_link_active  - Cross-package ownership contract. Site Link keeps its last successfully
-2816  site_link_source_active
-2821  site_link_exit_active
-2829  deps_shared_dnsmasq_required  - dependency-state.sh calls this optional hook before restoring the previous
-2837  deps_shared_package_required  - Do not ask the package solver to remove a runtime that an applied Site Link
-2846  reload_pbr_for_site_link
-2864  routing_paused
-2870  pbr_reload_awaiting  - Wait for PBR to come back with the Manager policy in the state we just asked
-2895  pause_routing_impl  - Pause is the reversible alternative to removing managed mode. Nothing is
-2929  undo_routing_pause  - Best-effort return to the running state after a failed pause. It repeats the
-2945  resume_routing_impl
-2965  remove_managed
-3057  apply_system_inner
-3096  apply_system
-3110  disable_managed
-3123  show_config
-3164  set_routing_mode_impl
-3184  config_export
-3198  config_import_impl
-3260  persist_base_config
-3280  base_config_matches
-3291  disabled_runtime_absent
-3303  set_config
-3395  zone_for_network
-3408  coverage_add
-3439  coverage_remove
-3476  run_action
+2737  restore_uci_state
+2792  pbr_restart_checked
+2813  site_link_active  - Cross-package ownership contract. Site Link keeps its last successfully
+2822  site_link_source_active
+2827  site_link_exit_active
+2835  deps_shared_dnsmasq_required  - dependency-state.sh calls this optional hook before restoring the previous
+2843  deps_shared_package_required  - Do not ask the package solver to remove a runtime that an applied Site Link
+2852  reload_pbr_for_site_link
+2870  routing_paused
+2876  pbr_reload_awaiting  - Wait for PBR to come back with the Manager policy in the state we just asked
+2901  pause_routing_impl  - Pause is the reversible alternative to removing managed mode. Nothing is
+2935  undo_routing_pause  - Best-effort return to the running state after a failed pause. It repeats the
+2951  resume_routing_impl
+2971  remove_managed
+3063  apply_system_inner
+3102  apply_system
+3116  disable_managed
+3129  show_config
+3170  set_routing_mode_impl
+3190  config_export
+3204  config_import_impl
+3266  persist_base_config
+3286  base_config_matches
+3297  disabled_runtime_absent
+3309  set_config
+3401  zone_for_network
+3414  coverage_add
+3445  coverage_remove
+3482  run_action
 
 ## ikev2-manager-runtime/lib/package-manager.sh - 319 lines
 
@@ -489,86 +489,86 @@ those whole is cheap enough.
 1952  updateDnsState
 2122  row
 
-## luci-ikev2-manager/ikev2-manager.sh - 2058 lines
+## luci-ikev2-manager/ikev2-manager.sh - 2069 lines
 
 12  uci
-41  die
-46  input_file_for
-61  filter_swanctl_noise
-66  swanctl_quiet
-80  valid_tunnel_dns_preset
-91  consume_client_input
-228  valid_user
-233  valid_password
-238  valid_ipv4
-249  valid_ipv6
-284  valid_dns_name
-301  valid_host
-305  valid_tunnel_doh
-320  valid_tunnel_dns_list
-330  valid_bootstrap_endpoint
-337  valid_bootstrap_list
-347  normalize_list
-351  valid_name
-356  valid_path_or_empty
-363  normalize_host_list
-368  valid_host_list
-379  valid_uint
-383  in_range
-387  atomic_install
-393  snapshot_path
-403  restore_path
-419  restore_client_state
-433  commit_client_settings
-471  getv_default
-476  get_list
-480  interface_counter
-489  set_list
-499  init_uci
-518  init_client_secret
-528  getv
-535  sync_client_ca
-563  import_client_material
-603  install_client_certificate
-629  render_client
-773  set_client_secret
-782  render_client_secret
-803  sync_client_secret_identity
-812  load_profile
-831  profile_values
-844  advanced_read
-850  advanced_set
-916  advanced_reset
-941  apply_all
-952  package_installed
-963  read_health_status
-987  widget_status_live
-1071  widget_status
-1104  overview
-1162  manager_initialized
-1167  initialize_manager
-1192  classify_initiate_failure  - charon reports the real reason for a failed handshake to syslog, not through
-1221  initiate_outbound  - Run swanctl --initiate but swallow strongSwan's noisy plugin-load warnings,
-1249  connect_action
-1270  has_outbound_sa
-1280  has_loopback_connecting_outbound  - A start_action fired before WAN is ready can leave an IKE_SA permanently
-1285  outbound_peer_resolves
-1300  ensure_client_action  - Bring up an enabled outbound client without tearing down an already healthy
-1358  disable_client_action
-1379  apply_action
-1388  tunnel_dns_start
-1411  tunnel_dns_apply
-1455  auto_recover_action
-1507  client_favorites_action
-1527  probe_servers_action
-1574  self_test_action
-1676  match_ipv4_list
-1680  ip2num
-1684  in_cidr
-1711  match_domain_list
-1737  route_check_action
-1819  sanitized_logs_action
-1838  run_action
+53  die
+58  input_file_for
+73  filter_swanctl_noise
+78  swanctl_quiet
+92  valid_tunnel_dns_preset
+103  consume_client_input
+240  valid_user
+245  valid_password
+250  valid_ipv4
+261  valid_ipv6
+296  valid_dns_name
+313  valid_host
+317  valid_tunnel_doh
+332  valid_tunnel_dns_list
+342  valid_bootstrap_endpoint
+349  valid_bootstrap_list
+359  normalize_list
+363  valid_name
+368  valid_path_or_empty
+375  normalize_host_list
+380  valid_host_list
+391  valid_uint
+395  in_range
+399  atomic_install
+405  snapshot_path
+415  restore_path
+431  restore_client_state
+445  commit_client_settings
+483  getv_default
+488  get_list
+492  interface_counter
+501  set_list
+511  init_uci
+530  init_client_secret
+540  getv
+547  sync_client_ca
+575  import_client_material
+615  install_client_certificate
+641  render_client
+785  set_client_secret
+794  render_client_secret
+815  sync_client_secret_identity
+824  load_profile
+843  profile_values
+856  advanced_read
+862  advanced_set
+928  advanced_reset
+953  apply_all
+964  package_installed
+975  read_health_status
+999  widget_status_live
+1082  widget_status
+1115  overview
+1173  manager_initialized
+1178  initialize_manager
+1203  classify_initiate_failure  - charon reports the real reason for a failed handshake to syslog, not through
+1232  initiate_outbound  - Run swanctl --initiate but swallow strongSwan's noisy plugin-load warnings,
+1260  connect_action
+1281  has_outbound_sa
+1291  has_loopback_connecting_outbound  - A start_action fired before WAN is ready can leave an IKE_SA permanently
+1296  outbound_peer_resolves
+1311  ensure_client_action  - Bring up an enabled outbound client without tearing down an already healthy
+1369  disable_client_action
+1390  apply_action
+1399  tunnel_dns_start
+1422  tunnel_dns_apply
+1466  auto_recover_action
+1518  client_favorites_action
+1538  probe_servers_action
+1585  self_test_action
+1687  match_ipv4_list
+1691  ip2num
+1695  in_cidr
+1722  match_domain_list
+1748  route_check_action
+1830  sanitized_logs_action
+1849  run_action
 
 ## luci-ikev2-manager/setup.js - 960 lines
 

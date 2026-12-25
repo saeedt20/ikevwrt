@@ -7,18 +7,21 @@ Status snapshot as of `2026-12-25` for continuing work on `saeedt20/ikevwrt`.
 - **Default branch:** `main`.
 - **Current package identity (`release.env` and `Makefile`):**
   - `PKG_NAME=luci-app-ikev2-manager`
-  - `PKG_VERSION=1.14.1`
+  - `PKG_VERSION=1.14.2`
   - `PKG_RELEASE=` (empty)
   - `PKG_ARCH=all` (IPK); target-specific OpenWrt APK reports `aarch64_cortex-a53`
 - **Target hardware profile (`apk-feed.env`):**
   - Device: **Xiaomi Redmi Router AX6S**
-  - OpenWrt release: **`25.12.6`**
+  - OpenWrt release: **`25.12.7`**
   - Target/subtarget: **`mediatek/mt7622`**
   - Package architecture: **`aarch64_cortex-a53`**
-  - Official SDK archive: `openwrt-sdk-25.12.6-mediatek-mt7622_gcc-14.3.0_musl.Linux-x86_64.tar.zst`
-  - SDK SHA-256: `1b8dd1f1a8de9820fc6ed859cb1032904afcc8d1e25f5e4ed85fc41ed755e021`
+  - Official SDK archive: `openwrt-sdk-25.12.7-mediatek-mt7622_gcc-14.3.0_musl.Linux-x86_64.tar.zst`
+  - SDK SHA-256: `42c9befba9da5d98c56a73bdeafca58e4c988bea7771ea6c048c7a23797f4bfb`
   - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`)
-  - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` exists in repository secrets (never readable outside Actions)
+  - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` synced on `2026-12-25` (never readable outside Actions)
+- **Completed in 1.14.2:**
+  - Native OpenWrt `25.12.7` / `pbr 1.2.4+` oneshot service compatibility via shared `pbr_is_running()` in `ikev2-manager-runtime/lib/routing.sh`, wired across all 11 call sites in `ikev2-manager-system.sh`, `restart-pbr.sh`, and `ikev2-manager.sh`, with full regression coverage.
+  - Updated SDK profile to OpenWrt `25.12.7` (`mediatek/mt7622`, `aarch64_cortex-a53`) after reboot-verified AX6S validation on `25.12.7`.
 - **Release workflow (`.github/workflows/release.yml`):**
   - Triggers on both `push: tags: "v*"` and manual `workflow_dispatch` (with `tag` input, e.g. `v1.14.1`) so signed APKs can be built and published from GitHub Actions even if a tag push does not trigger Actions automatically.
 

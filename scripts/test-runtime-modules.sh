@@ -576,4 +576,29 @@ if grep -Fq '/usr/libexec/ikev2-manager-system strongswan-security server' \
 	exit 1
 fi
 
+# pbr_is_running must recognize both legacy procd-backed pbr and OpenWrt 25.12.7+
+# oneshot pbr 1.2.4+ without accepting a genuinely stopped service.
+cat >"$tmp/bin/pbr-init-mock" <<'EOF'
+#!/bin/sh
+[ "${MOCK_PBR_INIT_RUNNING:-0}" = 1 ] && [ "$1" = running ]
+EOF
+cat >"$tmp/bin/uci" <<'EOF'
+#!/bin/sh
+[ "$*" = '-q get pbr.config.enabled' ] && printf '%s\n' "${MOCK_PBR_ENABLED:-1}"
+EOF
+cat >"$tmp/bin/nft" <<'EOF'
+#!/bin/sh
+[ "$*" = 'list chain inet fw4 pbr_prerouting' ] && [ "${MOCK_PBR_CHAIN:-1}" = 1 ]
+EOF
+chmod 755 "$tmp/bin/pbr-init-mock" "$tmp/bin/uci" "$tmp/bin/nft"
+MOCK_PBR_INIT_RUNNING=1 pbr_is_running "$tmp/bin/pbr-init-mock"
+MOCK_PBR_INIT_RUNNING=0 MOCK_PBR_ENABLED=1 MOCK_PBR_CHAIN=1 MOCK_FAILCLOSED_RULE_MISSING=0 \
+	pbr_is_running "$tmp/bin/pbr-init-mock"
+! MOCK_PBR_INIT_RUNNING=0 MOCK_PBR_ENABLED=0 MOCK_PBR_CHAIN=1 MOCK_FAILCLOSED_RULE_MISSING=0 \
+	pbr_is_running "$tmp/bin/pbr-init-mock"
+! MOCK_PBR_INIT_RUNNING=0 MOCK_PBR_ENABLED=1 MOCK_PBR_CHAIN=0 MOCK_FAILCLOSED_RULE_MISSING=0 \
+	pbr_is_running "$tmp/bin/pbr-init-mock"
+! MOCK_PBR_INIT_RUNNING=0 MOCK_PBR_ENABLED=1 MOCK_PBR_CHAIN=1 MOCK_FAILCLOSED_RULE_MISSING=1 \
+	pbr_is_running "$tmp/bin/pbr-init-mock"
+
 printf 'runtime module tests OK\n'

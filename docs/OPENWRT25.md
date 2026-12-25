@@ -17,7 +17,7 @@ real-router validation. Never install an APK built for one target on another.
 
 The default build target is Xiaomi Redmi Router AX6S:
 
-- OpenWrt `25.12.6`;
+- OpenWrt `25.12.7`;
 - `mediatek/mt7622`;
 - `aarch64_cortex-a53` (ARMv8);
 - Xiaomi Redmi Router AX6S running official OpenWrt.
@@ -49,10 +49,10 @@ public release or claim compatibility.
 The same operation is available to a maintainer on a Linux build host:
 
 ```sh
-./scripts/build-apk-target.sh 25.12.6 mediatek/mt7622
+./scripts/build-apk-target.sh 25.12.7 mediatek/mt7622
 
 # ARMv8 Cortex-A53 preset (MediaTek Filogic)
-sh ./scripts/build-apk-aarch64-cortex-a53.sh 25.12.6
+sh ./scripts/build-apk-aarch64-cortex-a53.sh 25.12.7
 ```
 
 Use `ubus call system board` and `/etc/openwrt_release` on the target router;
@@ -87,7 +87,7 @@ Upload Package… → Install**. LuCI still asks for confirmation for an uploade
 file; APK then verifies the trusted signature. Alternatively:
 
 ```sh
-apk add /tmp/luci-app-ikev2-manager-1.14.1.apk
+apk add /tmp/luci-app-ikev2-manager-1.14.2.apk
 ```
 
 No package feed or system-wide `apk upgrade` is needed. Factory resets and

@@ -19,7 +19,7 @@
   <a href="https://github.com/saeedt20/ikevwrt/releases/latest">Releases</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/OPENWRT25.md#signed-release-apks">Install &amp; keys</a> ·
-  <a href="docs/RELEASE-1.14.1.md">Release notes</a> ·
+  <a href="docs/RELEASE-1.14.2.md">Release notes</a> ·
   <a href="https://github.com/saeedt20/ikevwrt/issues">Issues</a>
 </p>
 
@@ -70,8 +70,8 @@ All screenshots are rendered directly from the LuCI views using synthetic demo d
 
 ## Compatibility
 
-- **Verified hardware:** Xiaomi Redmi Router AX6S only.
-- **Release artifact:** signed APK built with the official **OpenWrt 25.12.6 SDK** for target `mediatek/mt7622`, architecture `aarch64_cortex-a53`.
+- **Verified hardware:** Xiaomi Redmi Router AX6S (`OpenWrt 25.12.7`).
+- **Release artifact:** signed APK built with the official **OpenWrt 25.12.7 SDK** for target `mediatek/mt7622`, architecture `aarch64_cortex-a53`.
 - **Unverified:** other router targets, other OpenWrt releases, and legacy IPK builds.
 - This repository ships an OpenWrt LuCI package, not firmware or a desktop/mobile VPN app.
 
@@ -83,7 +83,7 @@ All screenshots are rendered directly from the LuCI views using synthetic demo d
 4. Install it via **System → Software → Upload Package… → Install**, or over SSH:
 
 ```sh
-apk add /tmp/luci-app-ikev2-manager-1.14.1.apk
+apk add /tmp/luci-app-ikev2-manager-1.14.2.apk
 ```
 
 Upgrading over an existing installation preserves outbound settings and custom policies; retired inbound data is kept in a private recovery archive on the router. Open **Services → IKEv2 Manager** to finish setup, or see the [user guide](docs/USAGE.md).
@@ -97,6 +97,7 @@ Upgrading over an existing installation preserves outbound settings and custom p
 | [docs/OPENWRT25.md](docs/OPENWRT25.md) | Signed APK setup, SDK build steps, and OpenWrt 25.12 notes |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Diagnostics, troubleshooting, pause/resume, and rollback |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Secret handling, APK scans, and synthetic screenshot policy |
+| [docs/RELEASE-1.14.2.md](docs/RELEASE-1.14.2.md) | v1.14.2 OpenWrt 25.12.7 / oneshot PBR 1.2.4+ fix and upgrade guide |
 | [docs/RELEASE-1.14.1.md](docs/RELEASE-1.14.1.md) | v1.14.1 changelog, bug fixes, new features, and install guide |
 | [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) | v1.14.0 Windscribe picker, Iran CIDR bundle, and UI redesign notes |
 | [docs/RELEASE-1.13.5.md](docs/RELEASE-1.13.5.md) | Prior AX6S hardware validation record |
@@ -104,15 +105,15 @@ Upgrading over an existing installation preserves outbound settings and custom p
 
 ## Validation and development
 
-The repository ships a full local check suite covering LuCI view contracts, English-only checks, rpcd exec ACLs, BusyBox compatibility, version synchronization, function index checks, Iran-direct priority, Global routing mode, DNS rollback, migration tests, and deterministic IPK packaging:
+The repository ships a full local check suite covering LuCI view contracts, English-only checks, rpcd exec ACLs, BusyBox compatibility, version synchronization, function index checks, Iran-direct priority, Global routing mode, oneshot PBR 1.2.4+ detection, DNS rollback, migration tests, and deterministic IPK packaging:
 
 ```sh
 ./scripts/ci-check.sh
 ```
 
-Required host tools: Node.js, Python 3, `jq`, and OpenSSL. Signed APK builds additionally require the matching official OpenWrt 25.12.6 SDK; see [build notes](docs/OPENWRT25.md).
+Required host tools: Node.js, Python 3, `jq`, and OpenSSL. Signed APK builds additionally require the matching official OpenWrt 25.12.7 SDK; see [build notes](docs/OPENWRT25.md).
 
-Earlier v1.13.5 builds passed AX6S/OpenWrt 25.12.6 smoke checks; v1.14.1 is verified by the local CI suite (not yet flashed to hardware). Reboot and sustained-load testing remain outstanding; see [docs/RELEASE-1.14.1.md](docs/RELEASE-1.14.1.md) and the [v1.13.5 hardware record](docs/RELEASE-1.13.5.md).
+`v1.14.1` passed reboot-verified hardware checks on Redmi AX6S / OpenWrt `25.12.7` (`doctor_ok=1`, `state=up`, 8 device policies preserved), surfacing the `pbr 1.2.4-r4` oneshot service behavior fixed natively in `v1.14.2`; see [docs/RELEASE-1.14.2.md](docs/RELEASE-1.14.2.md).
 
 ## Credits and license
 

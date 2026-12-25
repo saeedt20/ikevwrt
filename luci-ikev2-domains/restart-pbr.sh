@@ -66,7 +66,7 @@ drop_reclassified_connections() {
 check_runtime() {
 	[ "$(uci -q get ikev2-manager.globals.configured 2>/dev/null || echo 0)" = 1 ] ||
 		return 1
-	"$pbr_init" running >/dev/null 2>&1 || return 1
+	pbr_is_running "$pbr_init" || return 1
 	router_dns_ready 127.0.0.1 openwrt.org || return 1
 	"$system_helper" failclosed-check >/dev/null 2>&1 || return 1
 	forward_chain_ok || return 1
@@ -127,7 +127,7 @@ remember_pbr_signature() {
 }
 
 pbr_runtime_ready() {
-	"$pbr_init" running >/dev/null 2>&1 &&
+	pbr_is_running "$pbr_init" &&
 		nft list chain inet fw4 pbr_prerouting >/dev/null 2>&1 &&
 		forward_chain_ok
 }
@@ -150,7 +150,7 @@ perform_restart() {
 	previous_signature="$(sed -n '1p' "$pbr_signature_file" 2>/dev/null || true)"
 	pbr_reload=1
 	if [ -n "$policy_signature" ] && [ "$policy_signature" = "$previous_signature" ] &&
-	   "$pbr_init" running >/dev/null 2>&1; then
+	   pbr_is_running "$pbr_init"; then
 		pbr_reload=0
 	fi
 	if [ "$(uci -q get ikev2-manager.domains.engine 2>/dev/null || true)" = fakeip ] &&
@@ -174,7 +174,7 @@ perform_restart() {
 		fi
 		logger -t ikev2-pbr-action "end owner=manager action=reload pid=$$" 2>/dev/null || true
 	fi
-	"$pbr_init" running || return 1
+	pbr_is_running "$pbr_init" || return 1
 	wait_for_router_dns 127.0.0.1 20 openwrt.org || return 1
 	"$system_helper" failclosed-check || return 1
 	ensure_forward_chain || return 1

@@ -30,6 +30,20 @@ ensure_forward_chain() {
 	forward_chain_ok
 }
 
+# OpenWrt 25.12.7+ ships pbr 1.2.4+, which is a oneshot service without a
+# persistent procd instance, so `/etc/init.d/pbr running` always exits non-zero
+# even while PBR is active. Check `/etc/init.d/pbr running` first for older
+# procd-backed releases, then verify live kernel PBR state (fw4 pbr_prerouting
+# chain + at least one `lookup pbr_*` IPv4 routing rule) when enabled in UCI.
+pbr_is_running() {
+	local pbr_init="${1:-/etc/init.d/pbr}"
+	[ -x "$pbr_init" ] || return 1
+	"$pbr_init" running >/dev/null 2>&1 && return 0
+	[ "$(uci -q get pbr.config.enabled 2>/dev/null || echo 0)" = 1 ] || return 1
+	nft list chain inet fw4 pbr_prerouting >/dev/null 2>&1 || return 1
+	ip -4 rule show 2>/dev/null | grep -Eq 'lookup pbr_[^[:space:]]+'
+}
+
 router_dns_ready() {
 	server="${1:-127.0.0.1}"
 	domain="${2:-openwrt.org}"

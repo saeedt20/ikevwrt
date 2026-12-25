@@ -2717,7 +2717,13 @@ backup_uci_state() {
 		else
 			enabled=0
 		fi
-		if "/etc/init.d/$service" running >/dev/null 2>&1; then
+		if [ "$service" = pbr ]; then
+			if pbr_is_running /etc/init.d/pbr; then
+				running=1
+			else
+				running=0
+			fi
+		elif "/etc/init.d/$service" running >/dev/null 2>&1; then
 			running=1
 		else
 			running=0
@@ -2788,7 +2794,7 @@ pbr_restart_checked() {
 	logger -t ikev2-pbr-action "begin owner=manager action=restart pid=$$" 2>/dev/null || true
 	/etc/init.d/pbr restart >/dev/null 2>&1 || true
 	while [ "$tries" -lt 30 ]; do
-		if /etc/init.d/pbr running >/dev/null 2>&1 &&
+		if pbr_is_running /etc/init.d/pbr &&
 		   nft list chain inet fw4 pbr_prerouting >/dev/null 2>&1 &&
 		   ensure_forward_chain; then
 			logger -t ikev2-pbr-action "end owner=manager action=restart pid=$$" 2>/dev/null || true
@@ -2847,7 +2853,7 @@ reload_pbr_for_site_link() {
 	local tries=0
 	/etc/init.d/pbr reload >/dev/null 2>&1 || true
 	while [ "$tries" -lt 30 ]; do
-		if /etc/init.d/pbr running >/dev/null 2>&1 &&
+		if pbr_is_running /etc/init.d/pbr &&
 		   nft list chain inet fw4 pbr_prerouting 2>/dev/null |
 			grep -Fq "IKEv2 Site Link: $([ "$(uci -q get ikev2-site-link.applied.role 2>/dev/null)" = source ] &&
 				echo 'selected services' || echo 'direct exit WAN')" &&
@@ -2871,7 +2877,7 @@ pbr_reload_awaiting() {
 	local wanted="$1" tries=0 present
 	/etc/init.d/pbr reload >/dev/null 2>&1 || true
 	while [ "$tries" -lt 30 ]; do
-		if /etc/init.d/pbr running >/dev/null 2>&1; then
+		if pbr_is_running /etc/init.d/pbr; then
 			present=0
 			nft list chain inet fw4 pbr_prerouting 2>/dev/null |
 				grep -Fq 'IKEv2 PBR domains' && present=1
@@ -3037,7 +3043,7 @@ remove_managed() {
 		else
 			pbr_restart_checked || return 1
 		fi
-		/etc/init.d/pbr running >/dev/null 2>&1 || return 1
+		pbr_is_running /etc/init.d/pbr || return 1
 	else
 		/etc/init.d/pbr stop >/dev/null 2>&1 || return 1
 	fi
