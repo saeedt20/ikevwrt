@@ -19,7 +19,7 @@
   <a href="https://github.com/saeedt20/ikevwrt/releases/latest">Releases</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/OPENWRT25.md#signed-release-apks">Install &amp; keys</a> ·
-  <a href="docs/RELEASE-1.13.5.md">Release notes</a> ·
+  <a href="docs/RELEASE-1.14.0.md">Release notes</a> ·
   <a href="https://github.com/saeedt20/ikevwrt/issues">Issues</a>
 </p>
 
@@ -40,7 +40,7 @@ Connect an OpenWrt router to an IKEv2 VPN provider such as Windscribe and steer 
 | **DNS protection** | Cloudflare-only DoH inside the tunnel, optional plain-DNS redirect (`:53`), DoT blocking (`:853`), router DNS upstream controls, and destination DNS segments. |
 | **Fail-closed defaults** | Drops routed destinations instead of leaking them over WAN when the tunnel is down, with an explicit pause switch when you need temporary WAN fallback. |
 
-> **Note:** v1.13.5 removes the inbound server and VPN Users views. The optional Services selector and List sources panels stay hidden in Policy Routing while existing service rules and background updates remain preserved.
+> **Note:** Since v1.13.5, the inbound server and VPN Users views are removed. The optional Services selector and List sources panels stay hidden in Policy Routing while existing service rules and background updates remain preserved.
 
 ## Interface previews
 
@@ -83,7 +83,7 @@ All screenshots are rendered directly from the LuCI views using synthetic demo d
 4. Install it via **System → Software → Upload Package… → Install**, or over SSH:
 
 ```sh
-apk add /tmp/luci-app-ikev2-manager-1.13.5.apk
+apk add /tmp/luci-app-ikev2-manager-1.14.0.apk
 ```
 
 Upgrading over an existing installation preserves outbound settings and custom policies; retired inbound data is kept in a private recovery archive on the router. Open **Services → IKEv2 Manager** to finish setup, or see the [user guide](docs/USAGE.md).
@@ -97,7 +97,8 @@ Upgrading over an existing installation preserves outbound settings and custom p
 | [docs/OPENWRT25.md](docs/OPENWRT25.md) | Signed APK setup, SDK build steps, and OpenWrt 25.12 notes |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Diagnostics, troubleshooting, pause/resume, and rollback |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Secret handling, APK scans, and synthetic screenshot policy |
-| [docs/RELEASE-1.13.5.md](docs/RELEASE-1.13.5.md) | Validation record and known remaining tests |
+| [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) | v1.14.0 changelog, install guide, and verification notes |
+| [docs/RELEASE-1.13.5.md](docs/RELEASE-1.13.5.md) | Prior AX6S hardware validation record |
 | [docs/MAP.md](docs/MAP.md) | Repository layout and module map |
 
 ## Validation and development
@@ -110,7 +111,7 @@ The repository ships a full local check suite covering LuCI view contracts, Engl
 
 Required host tools: Node.js, Python 3, `jq`, and OpenSSL. Signed APK builds additionally require the matching official OpenWrt 25.12.6 SDK; see [build notes](docs/OPENWRT25.md).
 
-Earlier v1.13.5 builds passed AX6S/OpenWrt 25.12.6 smoke checks; the Windscribe picker, updated Iran CIDR bundle, and UI redesign are verified by local CI and headless browser renders (not yet flashed to hardware). Reboot and sustained-load testing remain outstanding; see the [validation record](docs/RELEASE-1.13.5.md).
+Earlier v1.13.5 builds passed AX6S/OpenWrt 25.12.6 smoke checks; v1.14.0 (Windscribe picker, updated Iran CIDR bundle, and UI redesign) is verified by local CI and headless browser renders (not yet flashed to hardware). Reboot and sustained-load testing remain outstanding; see [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) and the [v1.13.5 hardware record](docs/RELEASE-1.13.5.md).
 
 ## Credits and license
 

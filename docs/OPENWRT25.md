@@ -87,7 +87,7 @@ Upload Package… → Install**. LuCI still asks for confirmation for an uploade
 file; APK then verifies the trusted signature. Alternatively:
 
 ```sh
-apk add /tmp/luci-app-ikev2-manager-1.13.5.apk
+apk add /tmp/luci-app-ikev2-manager-1.14.0.apk
 ```
 
 No package feed or system-wide `apk upgrade` is needed. Factory resets and

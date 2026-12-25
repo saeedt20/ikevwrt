@@ -7,7 +7,7 @@ PKG_NAME:=luci-app-ikev2-manager
 # canonical build (scripts/build-ipk.sh). These SDK literals are kept in sync
 # manually because OpenWrt's relative include path is unreliable;
 # scripts/check-version-sync.sh fails the canonical build if they drift (B3).
-PKG_VERSION:=1.13.5
+PKG_VERSION:=1.14.0
 PKG_RELEASE:=
 PKG_LICENSE:=MIT GPL-3.0-only
 PKG_MAINTAINER:=saeedt20
