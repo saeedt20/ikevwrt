@@ -3,7 +3,7 @@
 'use strict';
 'require view';
 'require fs';
-'require ikev2-manager.shared-v24 as common';
+'require ikev2-manager.shared-v25 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -421,7 +421,7 @@ return view.extend({
 					included ? E('span', { 'class': 'ikev2-policy-na' }, [ '—' ]) :
 						policyCheck(entry, 'dpi', _('Bypass Zapret processing'), checks),
 					E('span', { 'class': 'ikev2-device-policy-traffic' }, [
-						common.formatBytes(Number(hit.bytes || 0)) + ' · ' +
+						common.formatBytes(Number(hit.bytes || 0)) + ', ' +
 						_('%d packets').format(Number(hit.packets || 0)) ]),
 					remove
 				]);
@@ -435,7 +435,7 @@ return view.extend({
 			return {
 				value: client.addr,
 				label: (client.name || _('Connected device')) + ' — ' + client.addr +
-					(client.mac ? ' · ' + client.mac : '')
+					(client.mac ? ', ' + client.mac : '')
 			};
 		});
 		var addr = common.choiceWithCustom(choices.length ? choices[0].value : '',
@@ -445,7 +445,7 @@ return view.extend({
 			E('option', { 'value': 'include' }, [ _('Include — all traffic through VPN') ])
 		]);
 		var add = E('button', {
-			'class': 'cbi-button cbi-button-add', 'type': 'button'
+			'class': 'cbi-button cbi-button-action', 'type': 'button'
 		}, [ _('Add') ]);
 		add.addEventListener('click', function() {
 			var value = addr.value();
@@ -500,7 +500,7 @@ return view.extend({
 		var headerPill = common.pill('', 'neutral');
 		// Which build is installed, next to the state it produced.
 		var versionPill = value.version ?
-			common.pill('v' + value.version, 'neutral') : '';
+			E('span', { 'style': 'font-size:12px;color:var(--ikev2-muted);font-variant-numeric:tabular-nums' }, [ 'v' + value.version ]) : '';
 		var managedDescription = E('p', {});
 		var managedToggle = common.toggleRow(enabled, _('Let the app manage the router'), '');
 		var domainDetail = E('span', { 'class': 'ikev2-toggle-sub' });
@@ -647,7 +647,7 @@ return view.extend({
 			common.styles(),
 			E('div', { 'class': 'ikev2-page' }, [
 				common.header(_('IKEv2 Manager Overview'),
-					_('Install the app safely, prepare dependencies, then enable the managed routing configuration only when the checks are green.'),
+					'',
 					[ versionPill, headerPill ]),
 				E('section', { 'class': 'ikev2-section' }, [
 					E('div', { 'class': 'ikev2-section-head' }, [
@@ -667,12 +667,12 @@ return view.extend({
 				]),
 				common.section(_('Tunnel routing'),
 					routingPaused ?
-						_('Routing is paused. Selected destinations leave through WAN, and the fail-closed guarantee is not in effect. Policies, lists, DNS settings and device overrides stay exactly as configured.') :
-						_('Pause stops sending selected destinations into the tunnel and returns them to WAN, keeping everything configured. It gives up the fail-closed guarantee for as long as it lasts, which is why it is a deliberate action rather than a side effect.'),
+						_('Routing is paused. Selected destinations leave through WAN without fail-closed protection.') :
+						_('Pause sends selected traffic over WAN and temporarily disables fail-closed protection.'),
 					E('div', { 'class': 'ikev2-actions' }, [ pauseResult.node, pauseRouting ]),
 					pausePill),
 				common.section(_('Runtime dependencies'),
-					_('Required VPN, routing and DNS components. Only warnings and failures are shown until technical details are opened.'),
+					'',
 					E('div', {}, [
 						depsChecks,
 						E('div', { 'class': 'ikev2-actions end', 'style': 'margin-top:16px' }, [
@@ -683,40 +683,38 @@ return view.extend({
 					]),
 					depsPill),
 				common.section(_('Network integration'),
-					_('Choose the WAN uplink and the networks this app protects. Firewall zones are detected automatically.'),
+					'',
 					E('div', {}, [
 						E('div', { 'class': 'ikev2-form-grid' }, [
-							common.fieldLabel(_('WAN network'),
-								_('The internet uplink used to reach the VPN provider.')),
+							common.fieldLabel(_('WAN network')),
 							wanField.node
 						]),
 						E('div', { 'style': 'margin-top:20px' }, [
-							common.fieldLabel(_('Protected networks'),
-								_('Networks whose selected domains use the outbound tunnel.')),
+							common.fieldLabel(_('Protected networks')),
 							E('div', { 'style': 'margin-top:8px' }, [ protectedNode ])
 						])
 					])),
 				common.section(_('Device rules'),
-					_('Keep inclusions and exclusions in one list. Excluded devices can independently bypass project PBR, DNS interception and Zapret.'),
+					_('Exclusions can bypass PBR, DNS interception and Zapret independently.'),
 					self.renderDevicePolicies(data[3].stdout, data[4].stdout, data[5].stdout)),
 				common.section(_('DNS policy'),
 					null,
 					E('div', {}, [
 						E('div', { 'class': 'ikev2-two-col' }, [
 							common.toggleRow(dnsEnforce, _('Redirect plain DNS'),
-								_('Redirect TCP/UDP port 53 from protected zones to the router.')),
+								_('Port 53 to router')),
 							common.toggleRow(blockDot, _('Block DNS-over-TLS'),
-								_('Reject TCP/UDP port 853 from protected zones to WAN.'))
+								_('Port 853 to WAN'))
 						]),
 						E('div', { 'class': 'ikev2-health-row', 'style': 'margin-top:12px' }, [
 							E('span', { 'class': 'ikev2-health-copy' }, [
 								E('strong', {}, [ _('IPv6 fail-fast') ]),
 								E('span', { 'class': 'ikev2-toggle-sub' }, [
-									_('Dual-stack clients drop to IPv4 instead of hanging when there is no IPv6 WAN.') ])
+									_('Drop to IPv4 when there is no IPv6 WAN') ])
 							]),
 							common.pill(
-								value.ipv6_failfast === 'active' ? _('active') :
-									(value.ipv6_failfast === 'na' ? _('IPv6 WAN present') : _('off')),
+								value.ipv6_failfast === 'active' ? _('Active') :
+									(value.ipv6_failfast === 'na' ? _('IPv6 WAN present') : _('Off')),
 								value.ipv6_failfast === 'active' ? 'good' : 'neutral')
 						])
 					])),

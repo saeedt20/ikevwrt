@@ -73,7 +73,7 @@ function daysUntil(value) {
 	return Math.ceil((date.getTime() - Date.now()) / 86400000);
 }
 
-var STYLE_ID = 'ikev2-manager-styles-v10';
+var STYLE_ID = 'ikev2-manager-styles-v12';
 
 var CSS = `
 	.ikev2-page {
@@ -129,7 +129,6 @@ var CSS = `
 	}
 	.ikev2-subtitle {
 		margin: 0;
-		max-width: 680px;
 		font-size: 14px;
 		color: var(--ikev2-secondary);
 		line-height: 1.5;
@@ -218,56 +217,41 @@ var CSS = `
 		line-height: 1.5;
 	}
 
-	/* ── Status pills ───────────────────────────────────────── */
+	/* ── Status badges (no fake dots, no nested borders) ────── */
 	.ikev2-pill {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
 		height: 24px;
 		padding: 0 var(--ikev2-s2);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-xs);
-		background: var(--ikev2-surface-inset);
+		background: var(--ikev2-surface-2);
 		font-size: 12px;
 		font-weight: 500;
 		line-height: 1;
 		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
 	}
-	.ikev2-pill::before {
-		content: "";
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: currentColor;
-		flex: none;
-	}
 	.ikev2-pill.good {
 		color: color-mix(in srgb, var(--ikev2-good) 80%, currentColor);
-		border-color: color-mix(in srgb, var(--ikev2-good) 24%, transparent);
-		background: color-mix(in srgb, var(--ikev2-good) 8%, transparent);
+		background: color-mix(in srgb, var(--ikev2-good) 12%, transparent);
 	}
 	.ikev2-pill.warn {
-		color: color-mix(in srgb, var(--ikev2-warn) 82%, currentColor);
-		border-color: color-mix(in srgb, var(--ikev2-warn) 26%, transparent);
-		background: color-mix(in srgb, var(--ikev2-warn) 8%, transparent);
+		color: color-mix(in srgb, var(--ikev2-warn) 84%, currentColor);
+		background: color-mix(in srgb, var(--ikev2-warn) 12%, transparent);
 	}
 	.ikev2-pill.bad {
 		color: color-mix(in srgb, var(--ikev2-bad) 84%, currentColor);
-		border-color: color-mix(in srgb, var(--ikev2-bad) 26%, transparent);
-		background: color-mix(in srgb, var(--ikev2-bad) 8%, transparent);
+		background: color-mix(in srgb, var(--ikev2-bad) 12%, transparent);
 	}
 	.ikev2-pill.info {
 		color: var(--ikev2-accent-ink);
-		border-color: color-mix(in srgb, var(--ikev2-accent) 26%, transparent);
 		background: var(--ikev2-accent-soft);
 	}
 	.ikev2-pill.neutral {
 		color: var(--ikev2-secondary);
-		border-color: var(--ikev2-border);
-		background: var(--ikev2-surface-inset);
+		background: var(--ikev2-surface-2);
 	}
-	.ikev2-pill.neutral::before { opacity: .55; }
 
 	/* ── Icons & links ──────────────────────────────────────── */
 	.ikev2-icon {
@@ -335,7 +319,7 @@ var CSS = `
 	}
 	.ikev2-diagnostics {
 		margin-top: var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 	}
@@ -374,7 +358,6 @@ var CSS = `
 	.ikev2-engine-state { display: grid; justify-items: start; gap: var(--ikev2-s2); min-width: 0; }
 	.ikev2-engine-summary {
 		margin: 0;
-		max-width: 680px;
 		font-size: 13px;
 		color: var(--ikev2-secondary);
 		line-height: 1.5;
@@ -466,7 +449,7 @@ var CSS = `
 		background-image: none;
 		border-color: transparent;
 		color: var(--ikev2-on-fill);
-		box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+		box-shadow: none;
 	}
 	.ikev2-page .cbi-button-apply:hover:not([disabled]),
 	.ikev2-page .cbi-button-positive:hover:not([disabled]),
@@ -485,13 +468,13 @@ var CSS = `
 	.ikev2-page .cbi-button-remove,
 	.ikev2-page .cbi-button-negative {
 		color: color-mix(in srgb, var(--ikev2-bad) 84%, currentColor);
-		border-color: color-mix(in srgb, var(--ikev2-bad) 30%, transparent);
+		border-color: color-mix(in srgb, var(--ikev2-bad) 26%, transparent);
 		background: color-mix(in srgb, var(--ikev2-bad) 6%, transparent);
 	}
 	.ikev2-page .cbi-button-remove:hover:not([disabled]),
 	.ikev2-page .cbi-button-negative:hover:not([disabled]) {
 		background: color-mix(in srgb, var(--ikev2-bad) 12%, transparent);
-		border-color: color-mix(in srgb, var(--ikev2-bad) 45%, transparent);
+		border-color: color-mix(in srgb, var(--ikev2-bad) 40%, transparent);
 	}
 	.ikev2-page button[disabled] {
 		opacity: .5;
@@ -502,21 +485,23 @@ var CSS = `
 
 	/* ── Device policies ────────────────────────────────────── */
 	.ikev2-device-policy-scroll { overflow-x: auto; }
-	.ikev2-device-policy-table { display: grid; gap: var(--ikev2-s2); min-width: 720px; }
+	.ikev2-device-policy-table { display: grid; gap: 0; min-width: 720px; }
 	.ikev2-device-policy-row {
 		display: grid;
 		grid-template-columns: minmax(180px, 1.5fr) minmax(112px, .65fr)
 			repeat(3, 64px) minmax(140px, .8fr) 36px;
 		align-items: center;
 		gap: var(--ikev2-s3);
-		padding: var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
-		border-radius: var(--ikev2-radius-sm);
-		background: var(--ikev2-surface-inset);
-	}
-	.ikev2-device-policy-row.head {
-		padding: 0 var(--ikev2-s3) var(--ikev2-s1);
+		padding: var(--ikev2-s3) 0;
 		border: 0;
+		border-bottom: 1px solid var(--ikev2-border);
+		border-radius: 0;
+		background: transparent;
+	}
+	.ikev2-device-policy-row:last-child { border-bottom: 0; }
+	.ikev2-device-policy-row.head {
+		padding: 0 0 var(--ikev2-s2);
+		border-bottom: 1px solid var(--ikev2-border);
 		background: transparent;
 		color: var(--ikev2-muted);
 		font-size: 12px;
@@ -592,7 +577,7 @@ var CSS = `
 		flex-direction: column;
 		min-width: 0;
 		padding: var(--ikev2-s4);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius);
 		background: var(--ikev2-surface);
 	}
@@ -654,17 +639,15 @@ var CSS = `
 		gap: var(--ikev2-s2) var(--ikev2-s3);
 		min-height: 44px;
 		padding: var(--ikev2-s2) var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 	}
 	.ikev2-server-summary.is-selected {
-		border-color: color-mix(in srgb, var(--ikev2-accent) 42%, var(--ikev2-border));
-		background: color-mix(in srgb, var(--ikev2-accent) 7%, var(--ikev2-surface-inset));
+		background: color-mix(in srgb, var(--ikev2-accent) 10%, transparent);
 	}
 	.ikev2-server-summary.is-legacy {
-		border-color: color-mix(in srgb, var(--ikev2-warn) 36%, var(--ikev2-border));
-		background: color-mix(in srgb, var(--ikev2-warn) 7%, transparent);
+		background: color-mix(in srgb, var(--ikev2-warn) 10%, transparent);
 	}
 	.ikev2-server-summary-main {
 		display: flex;
@@ -679,10 +662,9 @@ var CSS = `
 		font-weight: 400;
 	}
 	.ikev2-server-summary code {
-		padding: var(--ikev2-s1) var(--ikev2-s2);
-		border: 1px solid var(--ikev2-border);
-		border-radius: var(--ikev2-radius-xs);
-		background: var(--ikev2-surface);
+		padding: 0;
+		border: 0;
+		background: transparent;
 		color: var(--ikev2-secondary);
 		font-size: 12px;
 		overflow-wrap: anywhere;
@@ -720,7 +702,6 @@ var CSS = `
 	.ikev2-server-count {
 		flex: none;
 		color: var(--ikev2-muted);
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 		font-size: 12px;
 		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
@@ -732,7 +713,7 @@ var CSS = `
 		max-height: 248px;
 		overflow-y: auto;
 		padding: var(--ikev2-s2);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 		scrollbar-width: thin;
@@ -745,7 +726,7 @@ var CSS = `
 		min-width: 0;
 		height: 36px;
 		padding: 0 var(--ikev2-s2);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-xs);
 		background: var(--ikev2-surface);
 		color: inherit;
@@ -756,17 +737,14 @@ var CSS = `
 		text-align: left;
 		cursor: pointer;
 		transition: background-color var(--ikev2-t) var(--ikev2-ease),
-			border-color var(--ikev2-t) var(--ikev2-ease),
 			transform var(--ikev2-t) var(--ikev2-ease);
 	}
 	.ikev2-country-btn:hover {
 		background: var(--ikev2-surface-hover);
-		border-color: var(--ikev2-border-strong);
 	}
 	.ikev2-country-btn.selected {
-		border-color: var(--ikev2-accent);
 		background: var(--ikev2-accent-soft);
-		font-weight: 500;
+		box-shadow: inset 0 0 0 1px var(--ikev2-accent);
 	}
 	.ikev2-country-name {
 		flex: 1 1 auto;
@@ -778,7 +756,6 @@ var CSS = `
 	.ikev2-country-count {
 		flex: none;
 		color: var(--ikev2-muted);
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 		font-size: 11px;
 		font-variant-numeric: tabular-nums;
 	}
@@ -789,13 +766,12 @@ var CSS = `
 		flex: none;
 		display: block;
 		border-radius: 2px;
-		border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
 	}
 	.ikev2-city-panel {
 		display: grid;
 		gap: var(--ikev2-s3);
 		padding: var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 	}
@@ -827,7 +803,7 @@ var CSS = `
 		width: 100%;
 		min-width: 0;
 		padding: var(--ikev2-s2) var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-xs);
 		background: var(--ikev2-surface);
 		color: inherit;
@@ -835,16 +811,14 @@ var CSS = `
 		text-align: left;
 		cursor: pointer;
 		transition: background-color var(--ikev2-t) var(--ikev2-ease),
-			border-color var(--ikev2-t) var(--ikev2-ease),
 			transform var(--ikev2-t) var(--ikev2-ease);
 	}
 	.ikev2-city-btn:hover {
 		background: var(--ikev2-surface-hover);
-		border-color: var(--ikev2-border-strong);
 	}
 	.ikev2-city-btn.selected {
-		border-color: var(--ikev2-accent);
 		background: var(--ikev2-accent-soft);
+		box-shadow: inset 0 0 0 1px var(--ikev2-accent);
 	}
 	.ikev2-city-btn-name {
 		font-size: 13px;
@@ -911,6 +885,60 @@ var CSS = `
 	}
 	.ikev2-session-details summary { font-size: 13px; color: var(--ikev2-secondary); cursor: pointer; }
 	.ikev2-session-details .ikev2-tunnel-stat { padding-top: var(--ikev2-s3); }
+	.ikev2-dns-provider-grid {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: var(--ikev2-s2);
+		margin: 0 0 var(--ikev2-s4);
+	}
+	.ikev2-dns-provider-btn {
+		display: flex;
+		align-items: center;
+		gap: var(--ikev2-s3);
+		width: 100%;
+		min-width: 0;
+		height: 44px;
+		padding: 0 var(--ikev2-s3);
+		border: 0;
+		border-radius: var(--ikev2-radius-sm);
+		background: var(--ikev2-surface-inset);
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		transition: background-color var(--ikev2-t) var(--ikev2-ease),
+			transform var(--ikev2-t) var(--ikev2-ease);
+	}
+	.ikev2-dns-provider-btn:hover {
+		background: var(--ikev2-surface-hover);
+	}
+	.ikev2-dns-provider-btn.selected {
+		background: var(--ikev2-accent-soft);
+		box-shadow: inset 0 0 0 1px var(--ikev2-accent);
+	}
+	.ikev2-dns-provider-btn:active { transform: scale(.98); }
+	.ikev2-dns-provider-btn:focus-visible {
+		outline: 2px solid var(--ikev2-accent);
+		outline-offset: 2px;
+	}
+	.ikev2-dns-logo {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 22px;
+		height: 22px;
+		border: 0;
+		background: transparent;
+	}
+	.ikev2-dns-logo svg { width: 20px; height: 20px; display: block; }
+	.ikev2-dns-provider-name {
+		font-size: 13px;
+		font-weight: 500;
+		line-height: 1.25;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.ikev2-tunnel-dns-values {
 		display: grid;
 		grid-template-columns: 144px minmax(0, 1fr);
@@ -950,11 +978,10 @@ var CSS = `
 	.ikev2-dns-disclosure[open] > summary { border-bottom: 1px solid var(--ikev2-border); }
 	.ikev2-dns-disclosure-body { padding: var(--ikev2-s5); }
 
-	/* ── Notes ──────────────────────────────────────────────── */
+	/* ── Notes (flat tint, no left accent bar) ──────────────── */
 	.ikev2-note {
 		padding: var(--ikev2-s3) var(--ikev2-s4);
-		border: 1px solid var(--ikev2-border);
-		border-left: 2px solid var(--ikev2-accent);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 		font-size: 13px;
@@ -962,12 +989,12 @@ var CSS = `
 		line-height: 1.5;
 	}
 	.ikev2-note.warn {
-		border-left-color: var(--ikev2-warn);
-		background: color-mix(in srgb, var(--ikev2-warn) 6%, transparent);
+		color: color-mix(in srgb, var(--ikev2-warn) 84%, currentColor);
+		background: color-mix(in srgb, var(--ikev2-warn) 10%, transparent);
 	}
 	.ikev2-note.bad {
-		border-left-color: var(--ikev2-bad);
-		background: color-mix(in srgb, var(--ikev2-bad) 6%, transparent);
+		color: color-mix(in srgb, var(--ikev2-bad) 84%, currentColor);
+		background: color-mix(in srgb, var(--ikev2-bad) 10%, transparent);
 	}
 
 	/* ── Forms & editors ────────────────────────────────────── */
@@ -1058,7 +1085,7 @@ var CSS = `
 		align-items: center;
 		gap: var(--ikev2-s2);
 		padding: var(--ikev2-s2);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius);
 		background: var(--ikev2-surface-inset);
 	}
@@ -1095,7 +1122,7 @@ var CSS = `
 		flex-direction: column;
 		gap: var(--ikev2-s3);
 		padding: var(--ikev2-s4);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius);
 		background: var(--ikev2-surface-inset);
 	}
@@ -1171,7 +1198,7 @@ var CSS = `
 		justify-content: space-between;
 		gap: var(--ikev2-s4);
 		padding: var(--ikev2-s3) var(--ikev2-s4);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 	}
@@ -1308,7 +1335,7 @@ var CSS = `
 		gap: 6px;
 		height: 32px;
 		padding: 0 var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-xs);
 		background: var(--ikev2-surface-2);
 		color: inherit;
@@ -1316,19 +1343,17 @@ var CSS = `
 		user-select: none;
 		font-size: 13px;
 		font-weight: 400;
-		transition: background-color var(--ikev2-t) var(--ikev2-ease),
-			border-color var(--ikev2-t) var(--ikev2-ease);
+		transition: background-color var(--ikev2-t) var(--ikev2-ease);
 	}
-	.ikev2-chip:hover { border-color: var(--ikev2-border-strong); background: var(--ikev2-surface-hover); }
+	.ikev2-chip:hover { background: var(--ikev2-surface-hover); }
 	.ikev2-chip.selected {
-		border-color: var(--ikev2-accent);
 		background: var(--ikev2-accent-soft);
-		font-weight: 500;
+		box-shadow: inset 0 0 0 1px var(--ikev2-accent);
 	}
-	.ikev2-chip.broad { border-color: color-mix(in srgb, var(--ikev2-warn) 38%, var(--ikev2-border)); }
+	.ikev2-chip.broad { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ikev2-warn) 38%, transparent); }
 	.ikev2-chip.broad.selected {
-		border-color: var(--ikev2-warn);
 		background: color-mix(in srgb, var(--ikev2-warn) 12%, transparent);
+		box-shadow: inset 0 0 0 1px var(--ikev2-warn);
 	}
 	.ikev2-chip input { position: absolute; opacity: 0; width: 0; height: 0; }
 	.ikev2-chip-mark {
@@ -1343,7 +1368,7 @@ var CSS = `
 	.ikev2-service-editor {
 		margin-top: var(--ikev2-s4);
 		padding: var(--ikev2-s4);
-		border: 1px solid var(--ikev2-border-strong);
+		border: 0;
 		border-radius: var(--ikev2-radius);
 		background: var(--ikev2-surface-inset);
 	}
@@ -1368,17 +1393,16 @@ var CSS = `
 		align-items: center;
 		gap: var(--ikev2-s3);
 		padding: var(--ikev2-s3);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: var(--ikev2-radius-sm);
 		background: var(--ikev2-surface-inset);
 		cursor: pointer;
-		transition: border-color var(--ikev2-t) var(--ikev2-ease),
-			background-color var(--ikev2-t) var(--ikev2-ease);
+		transition: background-color var(--ikev2-t) var(--ikev2-ease);
 	}
-	.ikev2-netpick:hover { border-color: var(--ikev2-border-strong); background: var(--ikev2-surface-2); }
+	.ikev2-netpick:hover { background: var(--ikev2-surface-2); }
 	.ikev2-netpick.selected {
-		border-color: var(--ikev2-accent);
 		background: var(--ikev2-accent-soft);
+		box-shadow: inset 0 0 0 1px var(--ikev2-accent);
 	}
 	.ikev2-netpick input { position: absolute; opacity: 0; width: 0; height: 0; }
 	.ikev2-netpick-check {
@@ -1434,7 +1458,7 @@ var CSS = `
 		gap: var(--ikev2-s1);
 		margin: var(--ikev2-s4) 0;
 		padding: var(--ikev2-s1);
-		border: 1px solid var(--ikev2-border);
+		border: 0;
 		border-radius: 10px;
 		background: var(--ikev2-surface-inset);
 		list-style: none;
@@ -1522,6 +1546,7 @@ var CSS = `
 		.ikev2-page .cbi-button:active,
 		.ikev2-country-btn:active,
 		.ikev2-city-btn:active,
+		.ikev2-dns-provider-btn:active,
 		.ikev2-quick-link:active,
 		.ikev2-chip:active,
 		.ikev2-netpick:active { transform: none; }
@@ -1547,6 +1572,7 @@ var CSS = `
 		.ikev2-netpick,
 		.ikev2-country-btn,
 		.ikev2-city-btn,
+		.ikev2-dns-provider-btn,
 		.ikev2-pill { border-width: 2px; }
 	}
 
@@ -1560,6 +1586,7 @@ var CSS = `
 		.ikev2-service-catalog { grid-template-columns: 1fr; }
 		.ikev2-widget-overview { grid-template-columns: 1fr; }
 		.ikev2-destination-editors { grid-template-columns: 1fr; }
+		.ikev2-dns-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 		.ikev2-card { grid-column: span 6; }
 		.ikev2-card.wide { grid-column: 1 / -1; }
 		.ikev2-dns-editor-choosable .ikev2-dns-endpoint {
@@ -1579,6 +1606,7 @@ var CSS = `
 		.ikev2-connection-fields { grid-template-columns: 1fr; }
 		.ikev2-country-grid { grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); }
 		.ikev2-city-grid { grid-template-columns: 1fr; }
+		.ikev2-dns-provider-grid { grid-template-columns: 1fr; }
 		.ikev2-tunnel-dns-values { grid-template-columns: 1fr; gap: var(--ikev2-s1); }
 		.ikev2-tunnel-dns-values dd { margin-bottom: var(--ikev2-s2); }
 		.ikev2-card, .ikev2-card.wide, .ikev2-card.third { grid-column: 1 / -1; }

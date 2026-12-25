@@ -109,15 +109,35 @@ esac
     assert not archive.exists() and not log.exists()
     assert not (work/'action.lock').exists()
 
+    # A valid preset tuple (e.g. Quad9) must survive upgrade migrations intact.
+    settings = (config/'ikev2-manager').read_text()
+    settings = settings.replace('client.tunnel_dns_provider=cloudflare', 'client.tunnel_dns_provider=quad9')
+    settings = settings.replace('client.tunnel_dns_upstream=https://cloudflare-dns.com/dns-query', 'client.tunnel_dns_upstream=https://dns.quad9.net/dns-query')
+    settings = settings.replace('client.tunnel_dns_bootstrap=1.1.1.1:53 1.0.0.1:53', 'client.tunnel_dns_bootstrap=9.9.9.9:53 149.112.112.112:53')
+    (config/'ikev2-manager').write_text(settings)
+    subprocess.run(['sh',str(MIGRATE)],env=env,check=True,capture_output=True)
+    preserved=(config/'ikev2-manager').read_text()
+    assert 'client.tunnel_dns_provider=quad9' in preserved
+    assert 'client.tunnel_dns_upstream=https://dns.quad9.net/dns-query' in preserved
+    assert 'client.tunnel_dns_bootstrap=9.9.9.9:53 149.112.112.112:53' in preserved
+
 menu=json.loads((ROOT/'luci-ikev2-manager/menu.json').read_text())
 assert not any(x.endswith(('/users','/server')) for x in menu)
 acl=(ROOT/'luci-ikev2-manager/acl.json').read_text()
 assert not any(x in acl for x in ['users-show','server-input','acme-issue','advanced-start inbound'])
 for path in ['luci-ikev2-manager/settings.js','luci-ikev2-manager/users.js','ikev2-manager-runtime/ikev2-user-policy.sh','windows-profile-installer']:
     assert not (ROOT/path).exists(),path
-# The fixed resolver definitions ignore any obsolete UCI provider settings.
+# The allowlisted Tunnel DNS resolver resolves each supported provider and falls back to Cloudflare.
 source=(ROOT/'ikev2-manager-runtime/ikev2-domain-router.sh').read_text()
 functions='\n'.join(re.search(r'^'+name+r'\(\) \{.*?^}',source,re.M|re.S)[0] for name in ['tunnel_dns_endpoints','tunnel_dns_bootstrap'])
-output=subprocess.check_output(['sh','-c',functions+'\ntunnel_dns_endpoints; tunnel_dns_bootstrap'],text=True)
-assert output=='https://cloudflare-dns.com/dns-query\n1.1.1.1:53 1.0.0.1:53\n'
-print('client-only upgrade, failure/retry, credentials, retired APIs and fixed DNS tests OK')
+for provider,doh,bootstrap in [
+    ('cloudflare','https://cloudflare-dns.com/dns-query','1.1.1.1:53 1.0.0.1:53'),
+    ('google','https://dns.google/dns-query','8.8.8.8:53 8.8.4.4:53'),
+    ('quad9','https://dns.quad9.net/dns-query','9.9.9.9:53 149.112.112.112:53'),
+    ('opendns','https://doh.opendns.com/dns-query','208.67.222.222:53 208.67.220.220:53'),
+    ('unknown','https://cloudflare-dns.com/dns-query','1.1.1.1:53 1.0.0.1:53'),
+]:
+    stub=f'uci() {{ printf "%s\\n" "{provider}"; }}\n'
+    output=subprocess.check_output(['sh','-c',stub+functions+'\ntunnel_dns_endpoints; tunnel_dns_bootstrap'],text=True)
+    assert output==f'{doh}\n{bootstrap}\n',(provider,output)
+print('client-only upgrade, failure/retry, credentials, retired APIs and Tunnel DNS preset tests OK')

@@ -254,4 +254,24 @@ grep -Fq "var accumulatedTrafficCard = liveCard(_('Total tunnel traffic'));" \
 grep -Fq "_('Counter age: %s').format(common.formatDuration(child['install-time']))" \
 	"$root/luci-ikev2-manager/client.js"
 
+for spec in \
+	'google|https://dns.google/dns-query|8.8.8.8:53 8.8.4.4:53' \
+	'quad9|https://dns.quad9.net/dns-query|9.9.9.9:53 149.112.112.112:53' \
+	'opendns|https://doh.opendns.com/dns-query|208.67.222.222:53 208.67.220.220:53'; do
+	p="${spec%%|*}"; rest="${spec#*|}"
+	u="${rest%%|*}"; b="${rest#*|}"
+	printf 'save\n1\nvpn.example.test\nvpn.example.test\noffice-user\n30\n1400\noffice-password\n15\n%s\n%s\n%s\n' \
+		"$p" "$u" "$b" >"$tmp/client.in"
+	run_manager client-input >"$tmp/dns-preset.out"
+	grep -Fq "ikev2-manager.client.tunnel_dns_provider=$p" "$tmp/uci.log"
+	grep -Fq "ikev2-manager.client.tunnel_dns_upstream=$u" "$tmp/uci.log"
+	grep -Fq "ikev2-manager.client.tunnel_dns_bootstrap=$b" "$tmp/uci.log"
+done
+printf 'save\n1\nvpn.example.test\nvpn.example.test\noffice-user\n30\n1400\noffice-password\n15\ngoogle\nhttps://cloudflare-dns.com/dns-query\n1.1.1.1:53 1.0.0.1:53\n' \
+	>"$tmp/client.in"
+if run_manager client-input >/dev/null 2>&1; then
+	printf '%s\n' 'expected mismatched Tunnel DNS preset to fail' >&2
+	exit 1
+fi
+
 printf 'client transaction tests OK\n'

@@ -313,11 +313,29 @@ parse_tunnel_doh() {
 }
 
 tunnel_dns_endpoints() {
-	printf '%s\n' 'https://cloudflare-dns.com/dns-query'
+	local provider=''
+	if command -v uci >/dev/null 2>&1; then
+		provider="$(uci -q get ikev2-manager.client.tunnel_dns_provider 2>/dev/null || true)"
+	fi
+	case "$provider" in
+		google) printf '%s\n' 'https://dns.google/dns-query' ;;
+		quad9) printf '%s\n' 'https://dns.quad9.net/dns-query' ;;
+		opendns) printf '%s\n' 'https://doh.opendns.com/dns-query' ;;
+		*) printf '%s\n' 'https://cloudflare-dns.com/dns-query' ;;
+	esac
 }
 
 tunnel_dns_bootstrap() {
-	printf '%s\n' '1.1.1.1:53 1.0.0.1:53'
+	local provider=''
+	if command -v uci >/dev/null 2>&1; then
+		provider="$(uci -q get ikev2-manager.client.tunnel_dns_provider 2>/dev/null || true)"
+	fi
+	case "$provider" in
+		google) printf '%s\n' '8.8.8.8:53 8.8.4.4:53' ;;
+		quad9) printf '%s\n' '9.9.9.9:53 149.112.112.112:53' ;;
+		opendns) printf '%s\n' '208.67.222.222:53 208.67.220.220:53' ;;
+		*) printf '%s\n' '1.1.1.1:53 1.0.0.1:53' ;;
+	esac
 }
 
 validate_tunnel_dns() {
@@ -1301,7 +1319,7 @@ tunnel_dns_check() {
 	fi
 	failures=$((failures + 1))
 	bootstrap="$(selected_tunnel_bootstrap)"
-	# Cloudflare is the only provider; an outage never selects a different one.
+	# An outage never silently switches to a different provider.
 	save_tunnel_dns_state "$selected" "$failures" "$bootstrap" 0
 	return 1
 }

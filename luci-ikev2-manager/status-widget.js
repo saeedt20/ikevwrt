@@ -3,7 +3,7 @@
 'use strict';
 'require baseclass';
 'require fs';
-'require ikev2-manager.shared-v24 as common';
+'require ikev2-manager.shared-v25 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -170,7 +170,7 @@ function policyComponent(statusAvailable, status) {
 	return {
 		issue: !pbrReady || !failClosed || (fakeIp && !reliable),
 		node: componentCard(_('Policy routing'), state,
-			[ counts.join(' · ') || _('Device and destination policies') ], [
+			[ counts.join(', ') || _('Device and destination policies') ], [
 			E('span', {}, [
 				pbrReady ? _('PBR running') : _('PBR stopped')
 			]),

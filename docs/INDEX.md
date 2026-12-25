@@ -41,7 +41,7 @@ those whole is cheap enough.
 597  stats_runtime
 619  dns_malformed_stats
 
-## ikev2-manager-runtime/ikev2-domain-router.sh - 1648 lines
+## ikev2-manager-runtime/ikev2-domain-router.sh - 1666 lines
 
 36  die
 41  getv
@@ -62,60 +62,60 @@ those whole is cheap enough.
 286  valid_dns_name
 298  parse_tunnel_doh
 315  tunnel_dns_endpoints
-319  tunnel_dns_bootstrap
-323  validate_tunnel_dns
-344  selected_tunnel_dns
-360  selected_tunnel_bootstrap
-376  save_tunnel_dns_state
-397  local_devices
-413  render_ruleset
-448  render_config
-727  check_config
-733  backup_generated
-740  restore_generated
-752  snapshot_generated
-767  restore_generated_snapshot
-783  routing_slot_available
-802  nft_slot_available
-811  delete_local_tproxy_route
-819  nft_stop
-831  listener_ready
-835  nft_runtime_ready
-855  nft_start
-909  set_tunnel_resolve  - Opt-in: resolve ordinary names through the tunnel-bound resolver instead of
-930  set_router_traffic
-949  set_log_level
-969  resolver_diagnostic_inner
-997  resolver_diagnostic
-1009  save_dnsmasq
-1021  clear_dnsmasq_snapshot
-1028  use_fakeip_dns
-1038  restore_dnsmasq
-1051  is_fakeip
-1055  lookup_address
-1061  selected_test_domain
-1066  wait_for_dns
-1078  validate_dns_server
-1097  runtime_healthy
-1111  wait_for_query
-1123  repair_runtime
-1148  ensure_runtime
-1156  bounded_nslookup
-1241  probe_tunnel_dns
-1258  rendered_tunnel_dns
-1269  tunnel_dns_check
-1309  prepare
-1315  refresh
-1348  refresh_rules
-1409  adopt_upstream
-1432  activate
-1485  deactivate
-1502  pause_routing  - Pause differs from deactivate: deactivate switches the engine to nftset and
-1513  resume_routing
-1551  fallback
-1562  run_async
-1575  schedule
-1591  status
+328  tunnel_dns_bootstrap
+341  validate_tunnel_dns
+362  selected_tunnel_dns
+378  selected_tunnel_bootstrap
+394  save_tunnel_dns_state
+415  local_devices
+431  render_ruleset
+466  render_config
+745  check_config
+751  backup_generated
+758  restore_generated
+770  snapshot_generated
+785  restore_generated_snapshot
+801  routing_slot_available
+820  nft_slot_available
+829  delete_local_tproxy_route
+837  nft_stop
+849  listener_ready
+853  nft_runtime_ready
+873  nft_start
+927  set_tunnel_resolve  - Opt-in: resolve ordinary names through the tunnel-bound resolver instead of
+948  set_router_traffic
+967  set_log_level
+987  resolver_diagnostic_inner
+1015  resolver_diagnostic
+1027  save_dnsmasq
+1039  clear_dnsmasq_snapshot
+1046  use_fakeip_dns
+1056  restore_dnsmasq
+1069  is_fakeip
+1073  lookup_address
+1079  selected_test_domain
+1084  wait_for_dns
+1096  validate_dns_server
+1115  runtime_healthy
+1129  wait_for_query
+1141  repair_runtime
+1166  ensure_runtime
+1174  bounded_nslookup
+1259  probe_tunnel_dns
+1276  rendered_tunnel_dns
+1287  tunnel_dns_check
+1327  prepare
+1333  refresh
+1366  refresh_rules
+1427  adopt_upstream
+1450  activate
+1503  deactivate
+1520  pause_routing  - Pause differs from deactivate: deactivate switches the engine to nftset and
+1531  resume_routing
+1569  fallback
+1580  run_async
+1593  schedule
+1609  status
 
 ## ikev2-manager-runtime/ikev2-manager-system.sh - 3712 lines
 
@@ -381,7 +381,7 @@ those whole is cheap enough.
 383  cmd_networks  - List logical OpenWrt networks that have an IPv4 subnet, as name=CIDR lines.
 404  cmd_zones  - List firewall zones as name=network1 network2 lines. Keeping this beside the
 
-## luci-ikev2-manager/client.js - 1817 lines
+## luci-ikev2-manager/client.js - 1893 lines
 
 112  input
 121  splitDnsList
@@ -425,18 +425,20 @@ those whole is cheap enough.
 994  updateConnectionView
 1045  refreshClientState
 1076  materialPicker
-1146  updateAuthFields
-1247  writeClientInput
-1284  runClientInputJob
-1414  segmentBlock  - One block per segment. Everything a block needs - fields,
-1459  segmentProtocol  - The stored protocol summarises the group rather than constraining
-1474  runSegment
-1563  renderSegments
-1579  refreshSegments
-1590  syncDnsVisibility
-1599  updateDnsState
+1143  updateAuthFields
+1212  findTunnelDnsProvider
+1222  selectTunnelDnsProvider
+1324  writeClientInput
+1361  runClientInputJob
+1491  segmentBlock  - One block per segment. Everything a block needs - fields,
+1536  segmentProtocol  - The stored protocol summarises the group rather than constraining
+1551  runSegment
+1640  renderSegments
+1656  refreshSegments
+1667  syncDnsVisibility
+1676  updateDnsState
 
-## luci-ikev2-manager/ikev2-manager.sh - 1472 lines
+## luci-ikev2-manager/ikev2-manager.sh - 1480 lines
 
 12  uci
 41  die
@@ -444,66 +446,66 @@ those whole is cheap enough.
 60  filter_swanctl_noise
 65  swanctl_quiet
 79  consume_client_input
-202  valid_user
-207  valid_password
-212  valid_ipv4
-223  valid_ipv6
-258  valid_dns_name
-275  valid_host
-279  valid_tunnel_doh
-294  valid_tunnel_dns_list
-304  valid_bootstrap_endpoint
-311  valid_bootstrap_list
-321  normalize_list
-325  valid_name
-330  valid_path_or_empty
-337  normalize_host_list
-342  valid_host_list
-353  valid_uint
-357  in_range
-361  atomic_install
-367  snapshot_path
-377  restore_path
-393  restore_client_state
-406  commit_client_settings
-438  getv_default
-443  get_list
-447  interface_counter
-456  set_list
-466  init_uci
-485  init_client_secret
-495  getv
-502  sync_client_ca
-514  import_client_material
-553  install_client_certificate
-579  render_client
-713  set_client_secret
-722  render_client_secret
-743  sync_client_secret_identity
-752  load_profile
-771  profile_values
-784  advanced_read
-790  advanced_set
-856  advanced_reset
-881  apply_all
-892  package_installed
-903  widget_status_live
-982  widget_status
-1015  overview
-1072  manager_initialized
-1077  initialize_manager
-1102  classify_initiate_failure  - charon reports the real reason for a failed handshake to syslog, not through
-1131  initiate_outbound  - Run swanctl --initiate but swallow strongSwan's noisy plugin-load warnings,
-1159  connect_action
-1180  has_outbound_sa
-1190  has_loopback_connecting_outbound  - A start_action fired before WAN is ready can leave an IKE_SA permanently
-1195  outbound_peer_resolves
-1210  ensure_client_action  - Bring up an enabled outbound client without tearing down an already healthy
-1268  disable_client_action
-1289  apply_action
-1296  run_action
+210  valid_user
+215  valid_password
+220  valid_ipv4
+231  valid_ipv6
+266  valid_dns_name
+283  valid_host
+287  valid_tunnel_doh
+302  valid_tunnel_dns_list
+312  valid_bootstrap_endpoint
+319  valid_bootstrap_list
+329  normalize_list
+333  valid_name
+338  valid_path_or_empty
+345  normalize_host_list
+350  valid_host_list
+361  valid_uint
+365  in_range
+369  atomic_install
+375  snapshot_path
+385  restore_path
+401  restore_client_state
+414  commit_client_settings
+446  getv_default
+451  get_list
+455  interface_counter
+464  set_list
+474  init_uci
+493  init_client_secret
+503  getv
+510  sync_client_ca
+522  import_client_material
+561  install_client_certificate
+587  render_client
+721  set_client_secret
+730  render_client_secret
+751  sync_client_secret_identity
+760  load_profile
+779  profile_values
+792  advanced_read
+798  advanced_set
+864  advanced_reset
+889  apply_all
+900  package_installed
+911  widget_status_live
+990  widget_status
+1023  overview
+1080  manager_initialized
+1085  initialize_manager
+1110  classify_initiate_failure  - charon reports the real reason for a failed handshake to syslog, not through
+1139  initiate_outbound  - Run swanctl --initiate but swallow strongSwan's noisy plugin-load warnings,
+1167  connect_action
+1188  has_outbound_sa
+1198  has_loopback_connecting_outbound  - A start_action fired before WAN is ready can leave an IKE_SA permanently
+1203  outbound_peer_resolves
+1218  ensure_client_action  - Bring up an enabled outbound client without tearing down an already healthy
+1276  disable_client_action
+1297  apply_action
+1304  run_action
 
-## luci-ikev2-manager/setup.js - 734 lines
+## luci-ikev2-manager/setup.js - 732 lines
 
 16  parseStatus
 25  dependenciesReady
@@ -526,7 +528,7 @@ those whole is cheap enough.
 517  updateSetupState
 550  refreshSetupState
 
-## luci-ikev2-manager/shared.js - 2148 lines
+## luci-ikev2-manager/shared.js - 2176 lines
 
 7  translate
 13  parseKeyValues
@@ -535,37 +537,37 @@ those whole is cheap enough.
 44  formatDuration
 58  formatDate
 69  daysUntil
-1612  styles  - The Status Overview include re-renders on every poll. Returning a fresh
-1624  pill
-1628  setPill
-1635  icon
-1648  header
-1666  card
-1674  section
-1691  advancedPanel  - Advanced options belong to the section they modify. A square toggle in that
-1717  keyValueTable
-1726  fieldLabel
-1733  setBusy
-1772  errorMessage  - rpcd refuses a call the session's ACL does not cover. On its own its wording
-1781  execChecked
-1790  delay
-1796  pollAction  - Poll a key=value status command for one exact backend action id. A unique id
-1801  once
-1822  runAction  - Standard action lifecycle for every button:
-1850  runJob  - Start a detached backend action. The starter must return action_id=<id>
-1905  copyText
-1918  switchLabel
-1929  choiceWithCustom  - A finite set of safe presets with an explicit final Custom… branch. The
-1945  hasChoice
-1951  sync
-1957  setValue
-1981  multiChoiceWithCustom  - Multi-value counterpart used for detected firewall zones. Known values are
-2009  sync
-2014  setValue
-2043  toggleRow  - A labelled toggle row: title/description on the left, switch on the right.
-2058  netPick  - Selectable network card (modern replacement for a bare checkbox). Returns
-2068  setChecked
-2078  inlineResult  - Inline status chip shown next to an action button instead of a top-of-page
-2080  set
-2096  inputToken
-2101  gate
+1640  styles  - The Status Overview include re-renders on every poll. Returning a fresh
+1652  pill
+1656  setPill
+1663  icon
+1676  header
+1694  card
+1702  section
+1719  advancedPanel  - Advanced options belong to the section they modify. A square toggle in that
+1745  keyValueTable
+1754  fieldLabel
+1761  setBusy
+1800  errorMessage  - rpcd refuses a call the session's ACL does not cover. On its own its wording
+1809  execChecked
+1818  delay
+1824  pollAction  - Poll a key=value status command for one exact backend action id. A unique id
+1829  once
+1850  runAction  - Standard action lifecycle for every button:
+1878  runJob  - Start a detached backend action. The starter must return action_id=<id>
+1933  copyText
+1946  switchLabel
+1957  choiceWithCustom  - A finite set of safe presets with an explicit final Custom… branch. The
+1973  hasChoice
+1979  sync
+1985  setValue
+2009  multiChoiceWithCustom  - Multi-value counterpart used for detected firewall zones. Known values are
+2037  sync
+2042  setValue
+2071  toggleRow  - A labelled toggle row: title/description on the left, switch on the right.
+2086  netPick  - Selectable network card (modern replacement for a bare checkbox). Returns
+2096  setChecked
+2106  inlineResult  - Inline status chip shown next to an action button instead of a top-of-page
+2108  set
+2124  inputToken
+2129  gate

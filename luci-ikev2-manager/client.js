@@ -4,7 +4,7 @@
 'require view';
 'require fs';
 'require poll';
-'require ikev2-manager.shared-v24 as common';
+'require ikev2-manager.shared-v25 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -889,7 +889,7 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 		emptyState.style.display = visibleCountries ? 'none' : '';
 		countLabel.textContent = query ?
 			_('%d matching').format(visibleCountries) :
-			_('%d countries · %d servers').format(WINDSCRIBE_LIST.length, visibleServers);
+			_('%d countries, %d servers').format(WINDSCRIBE_LIST.length, visibleServers);
 	}
 
 	WINDSCRIBE_LIST.forEach(function(country) {
@@ -1010,7 +1010,7 @@ return view.extend({
 					gatewayFlag.style.display = '';
 					gatewayFlag.replaceChildren(
 						renderFlag(liveServer.code),
-						E('span', {}, [ liveServer.country + ' · ' + liveServer.city ])
+						E('span', {}, [ liveServer.country + ', ' + liveServer.city ])
 					);
 				}
 				else {
@@ -1029,7 +1029,7 @@ return view.extend({
 			trafficCard.value.textContent = common.formatBytes(down + up);
 			trafficCard.detail.textContent = child ?
 				_('Down %s, up %s').format(common.formatBytes(down), common.formatBytes(up)) +
-					' · ' + _('Counter age: %s').format(common.formatDuration(child['install-time'])) :
+					', ' + _('Counter age: %s').format(common.formatDuration(child['install-time'])) :
 				_('No active traffic SA');
 			var interfacePresent = value.interface_present === '1';
 			var totalDown = Number(value.interface_bytes_in || 0);
@@ -1038,7 +1038,7 @@ return view.extend({
 				common.formatBytes(totalDown + totalUp) : '-';
 			accumulatedTrafficCard.detail.textContent = interfacePresent ?
 				_('Down %s, up %s').format(common.formatBytes(totalDown), common.formatBytes(totalUp)) +
-					' · ' + _('Since ipsec-out was created') :
+					', ' + _('since ipsec-out was created') :
 				_('ipsec-out is unavailable');
 		}
 
@@ -1130,19 +1130,16 @@ return view.extend({
 			'autocomplete': 'new-password'
 		});
 		var serverField = connectionField('server', _('Server location'), serverPicker.input,
-			_('Select a Windscribe country and server. Hostname and identity are set automatically.'),
-			serverPicker.node);
+			'', serverPicker.node);
 		serverField.classList.add('ikev2-connection-field-wide');
 		var authField = connectionField('authentication', _('Authentication method'), authMethodSelect);
 		authField.classList.add('ikev2-connection-field-wide');
-		var usernameField = connectionField('username', _('EAP username'), username,
-			_('Use your provider’s IKEv2 account name.'));
-		var passwordField = connectionField('password', _('New EAP password'), password,
-			_('Leave blank to keep the saved password.'));
+		var usernameField = connectionField('username', _('EAP username'), username);
+		var passwordField = connectionField('password', _('New EAP password'), password);
 		var certField = connectionField('certificate', _('Client certificate path'), clientCert,
-			_('PEM certificate on the router, or upload a file.'), clientCertPicker);
+			'', clientCertPicker);
 		var keyField = connectionField('key', _('Client private key path'), clientKey,
-			_('PEM private key on the router, or upload a file.'), clientKeyPicker);
+			'', clientKeyPicker);
 		function updateAuthFields() {
 			var method = authMethodSelect.value;
 			var isEapMschap = method === 'eap-mschapv2';
@@ -1178,13 +1175,93 @@ return view.extend({
 		var reconnect = E('button', { 'class': 'cbi-button cbi-button-neutral' }, [
 			_('Reconnect')
 		]);
+		var TUNNEL_DNS_PROVIDERS = [
+			{
+				id: 'cloudflare',
+				label: 'Cloudflare',
+				desc: _('Fast privacy-first DNS'),
+				doh: 'https://cloudflare-dns.com/dns-query',
+				bootstrap: '1.1.1.1:53 1.0.0.1:53',
+				svg: '<path fill="#f38020" d="M16.9 16.5H6.6a3.1 3.1 0 0 1-.4-6.2A4.4 4.4 0 0 1 14.6 9a2.8 2.8 0 0 1 2.3 1.4 2.9 2.9 0 0 1 0 6.1Z"/><path fill="#fbad41" d="M17.3 16.5h2.2a2.2 2.2 0 0 0 .1-4.4 2.9 2.9 0 0 0-2.7-1.7 3 3 0 0 1 .4 6.1Z"/>'
+			},
+			{
+				id: 'google',
+				label: 'Google',
+				desc: _('Global public DNS'),
+				doh: 'https://dns.google/dns-query',
+				bootstrap: '8.8.8.8:53 8.8.4.4:53',
+				svg: '<path fill="#ea4335" d="M12 6.8c1.5 0 2.8.5 3.8 1.4l2.4-2.4A9 9 0 0 0 3.9 8.1l2.8 2.2C7.4 8.2 9.5 6.8 12 6.8Z"/><path fill="#4285f4" d="M20.8 12.2c0-.6-.1-1.3-.2-1.8H12v3.4h4.9a4.2 4.2 0 0 1-1.8 2.7l2.8 2.2c1.7-1.6 2.9-3.9 2.9-6.5Z"/><path fill="#fbbc05" d="M6.7 13.7a5.4 5.4 0 0 1 0-3.4L3.9 8.1a9 9 0 0 0 0 7.8l2.8-2.2Z"/><path fill="#34a853" d="M12 21c2.4 0 4.5-.8 6-2.2l-2.8-2.2c-.8.5-1.9.9-3.2.9-2.5 0-4.6-1.7-5.3-3.9l-2.8 2.2A9 9 0 0 0 12 21Z"/>'
+			},
+			{
+				id: 'quad9',
+				label: 'Quad9',
+				desc: _('Threat-blocking DNS'),
+				doh: 'https://dns.quad9.net/dns-query',
+				bootstrap: '9.9.9.9:53 149.112.112.112:53',
+				svg: '<path fill="#2563eb" d="M12 2.5 4.5 5.4v5.8c0 4.8 3.2 9 7.5 10.3 4.3-1.3 7.5-5.5 7.5-10.3V5.4L12 2.5Z"/><circle cx="12" cy="9.9" r="2.6" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M14.6 9.9v2.3a3 3 0 0 1-3 3h-1.4" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>'
+			},
+			{
+				id: 'opendns',
+				label: 'OpenDNS',
+				desc: _('Cisco home DNS'),
+				doh: 'https://doh.opendns.com/dns-query',
+				bootstrap: '208.67.222.222:53 208.67.220.220:53',
+				svg: '<circle cx="12" cy="12" r="8" fill="none" stroke="#0284c7" stroke-width="2.4"/><path d="M12 6.8a5.2 5.2 0 1 1-4.5 7.8" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="#0ea5e9"/>'
+			}
+		];
+		function findTunnelDnsProvider(id) {
+			for (var i = 0; i < TUNNEL_DNS_PROVIDERS.length; i++)
+				if (TUNNEL_DNS_PROVIDERS[i].id === id)
+					return TUNNEL_DNS_PROVIDERS[i];
+			return TUNNEL_DNS_PROVIDERS[0];
+		}
+		var selectedTunnelDns = findTunnelDnsProvider(value.tunnel_dns_provider);
+		var tunnelDnsUpstreamCode = E('code', {}, [ selectedTunnelDns.doh ]);
+		var tunnelDnsBootstrapCode = E('code', {}, [ selectedTunnelDns.bootstrap.replace(/\s+/g, '  ') ]);
+		var tunnelDnsButtons = {};
+		function selectTunnelDnsProvider(id) {
+			selectedTunnelDns = findTunnelDnsProvider(id);
+			TUNNEL_DNS_PROVIDERS.forEach(function(item) {
+				var active = item.id === selectedTunnelDns.id;
+				var btn = tunnelDnsButtons[item.id];
+				if (btn) {
+					btn.classList.toggle('selected', active);
+					btn.setAttribute('aria-checked', active ? 'true' : 'false');
+				}
+			});
+			tunnelDnsUpstreamCode.textContent = selectedTunnelDns.doh;
+			tunnelDnsBootstrapCode.textContent = selectedTunnelDns.bootstrap.replace(/\s+/g, '  ');
+		}
+		var tunnelDnsGrid = E('div', {
+			'class': 'ikev2-dns-provider-grid',
+			'role': 'radiogroup',
+			'aria-label': _('Tunnel DNS provider')
+		}, TUNNEL_DNS_PROVIDERS.map(function(item) {
+			var active = item.id === selectedTunnelDns.id;
+			var btn = E('button', {
+				'type': 'button',
+				'class': 'ikev2-dns-provider-btn' + (active ? ' selected' : ''),
+				'role': 'radio',
+				'aria-checked': active ? 'true' : 'false',
+				'data-provider': item.id,
+				'title': item.desc
+			}, [
+				E('span', { 'class': 'ikev2-dns-logo', 'aria-hidden': 'true' }, [
+					E('<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + item.svg + '</svg>')
+				]),
+				E('span', { 'class': 'ikev2-dns-provider-name' }, [ item.label ])
+			]);
+			btn.addEventListener('click', function() { selectTunnelDnsProvider(item.id); });
+			tunnelDnsButtons[item.id] = btn;
+			return btn;
+		}));
 		var tunnelDnsUpstream = {
-			node: E('code', {}, [ 'https://cloudflare-dns.com/dns-query' ]),
-			values: function() { return [ 'https://cloudflare-dns.com/dns-query' ]; }
+			node: tunnelDnsUpstreamCode,
+			values: function() { return [ selectedTunnelDns.doh ]; }
 		};
 		var tunnelDnsBootstrap = {
-			node: E('code', {}, [ '1.1.1.1:53  1.0.0.1:53' ]),
-			values: function() { return [ '1.1.1.1:53', '1.0.0.1:53' ]; }
+			node: tunnelDnsBootstrapCode,
+			values: function() { return selectedTunnelDns.bootstrap.split(/\s+/).filter(Boolean); }
 		};
 		var connectResult = common.inlineResult();
 		var rawResult = common.inlineResult();
@@ -1192,7 +1269,7 @@ return view.extend({
 		var rawText = E('textarea', { 'class': 'ikev2-domain-editor' }, [
 			data[3].stdout || ''
 		]);
-		var rawSave = E('button', { 'class': 'cbi-button cbi-button-apply' }, [
+		var rawSave = E('button', { 'class': 'cbi-button cbi-button-action' }, [
 			_('Save custom config')
 		]);
 		var rawReset = E('button', { 'class': 'cbi-button cbi-button-reset' }, [
@@ -1270,7 +1347,7 @@ return view.extend({
 				mtu.value(),
 				password.value,
 				reconnectCooldown.value(),
-				'cloudflare',
+				selectedTunnelDns.id,
 				tunnelUpstream.join(' '),
 				tunnelBootstrap.join(' '),
 				authMethodSelect.value,
@@ -1363,7 +1440,7 @@ return view.extend({
 		tunnelResolve.checked = dnsValue.tunnel_resolve === '1';
 		var tunnelDnsResult = common.inlineResult();
 		var tunnelDnsApply = E('button', {
-			'class': 'cbi-button cbi-button-apply',
+			'class': 'cbi-button cbi-button-action',
 			'type': 'button'
 		}, [ _('Apply tunnel DNS') ]);
 		// While the tunnel resolves everything, client queries never reach the
@@ -1376,7 +1453,7 @@ return view.extend({
 		var dnsResult = common.inlineResult();
 		var dnsStatus = common.pill('', 'neutral');
 		var dnsSave = E('button', {
-			'class': 'cbi-button cbi-button-apply',
+			'class': 'cbi-button cbi-button-action',
 			'type': 'button'
 		}, [ _('Apply DNS') ]);
 		var dnsRows = E('div', { 'class': 'ikev2-form-grid' }, [
@@ -1402,7 +1479,7 @@ return view.extend({
 		// an empty creation form.
 		var segmentList = E('div', { 'class': 'ikev2-segment-list' });
 		var segmentAdd = E('button', {
-			'class': 'cbi-button cbi-button-add ikev2-wide-button', 'type': 'button'
+			'class': 'cbi-button cbi-button-action ikev2-wide-button', 'type': 'button'
 		}, [ _('Add DNS segment') ]);
 		var segmentRows = E('div', {}, [ segmentList, segmentAdd ]);
 		var segmentSeq = 0;
@@ -1464,7 +1541,7 @@ return view.extend({
 			}
 			var result = common.inlineResult();
 			var save = E('button', {
-				'class': 'cbi-button cbi-button-apply', 'type': 'button'
+				'class': 'cbi-button cbi-button-action', 'type': 'button'
 			}, [ _('Save segment') ]);
 			var remove = E('button', {
 				'class': 'cbi-button cbi-button-remove', 'type': 'button'
@@ -1755,13 +1832,11 @@ return view.extend({
 		return E([
 			common.styles(),
 			E('div', { 'class': 'ikev2-page ikev2-tunnel-page' }, [
-				common.header(_('Outbound tunnel'),
-					_('Connect your router to an IKEv2 VPN provider.'), statusPill),
+				common.header(_('Outbound tunnel'), '', statusPill),
 				E('div', { 'class': 'ikev2-tunnel-layout' }, [
 					common.section(_('Connection settings'), '',
 						E('div', {}, [
-							common.toggleRow(enabled, _('Enable client'),
-								_('Restore the connection after startup or a dropped tunnel.')),
+							common.toggleRow(enabled, _('Enable client'), ''),
 							E('div', { 'class': 'ikev2-connection-fields' }, [
 								serverField, authField,
 								usernameField, passwordField, certField, keyField
@@ -1781,19 +1856,20 @@ return view.extend({
 					])
 				]),
 				common.section(_('Tunnel DNS'),
-					_('VPN destinations use Cloudflare DoH through the tunnel.'),
+					'',
 					E('div', {}, [
+						tunnelDnsGrid,
 						E('dl', { 'class': 'ikev2-tunnel-dns-values' }, [
-							E('dt', {}, [ _('DoH servers') ]), E('dd', {}, [ tunnelDnsUpstream.node ]),
+							E('dt', {}, [ _('DoH server') ]), E('dd', {}, [ tunnelDnsUpstream.node ]),
 							E('dt', {}, [ _('Bootstrap DNS') ]), E('dd', {}, [ tunnelDnsBootstrap.node ])
 						]),
 						common.toggleRow(tunnelResolve,
 							_('Resolve all names through the tunnel'),
-							_('Also resolve ordinary names through the VPN; it also removes the fallback group. These queries stop when the VPN is down. Iran-direct and destination DNS segments keep their own resolvers.')),
+							_('Stops when the VPN is down; it also removes the fallback group.')),
 						E('div', { 'class': 'ikev2-actions bar' }, [
 							tunnelDnsResult.node, tunnelDnsApply
 						])
-					]), common.pill(_('Cloudflare only'), 'info')),
+					])),
 				dnsDisclosure(_('Router DNS upstream'),
 					_('Choose the default resolver for names outside tunnel DNS and destination segments.'),
 					E('div', {}, [

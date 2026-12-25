@@ -104,10 +104,13 @@ consume_client_input() {
 	client_key="$(sed -n '15p' "$client_input_file")"
 	extra="$(sed -n '16,$p' "$client_input_file" | sed '/^[[:space:]]*$/d')"
 	[ -n "$reconnect_cooldown" ] || reconnect_cooldown=15
-	[ "$tunnel_dns_provider" = cloudflare ] &&
-	[ "$tunnel_dns_upstream" = 'https://cloudflare-dns.com/dns-query' ] &&
-	[ "$tunnel_dns_bootstrap" = '1.1.1.1:53 1.0.0.1:53' ] ||
-		die 'Tunnel DNS must use the fixed Cloudflare DoH and bootstrap servers'
+	case "${tunnel_dns_provider}|${tunnel_dns_upstream}|${tunnel_dns_bootstrap}" in
+		'cloudflare|https://cloudflare-dns.com/dns-query|1.1.1.1:53 1.0.0.1:53' | \
+		'google|https://dns.google/dns-query|8.8.8.8:53 8.8.4.4:53' | \
+		'quad9|https://dns.quad9.net/dns-query|9.9.9.9:53 149.112.112.112:53' | \
+		'opendns|https://doh.opendns.com/dns-query|208.67.222.222:53 208.67.220.220:53') ;;
+		*) die 'Tunnel DNS must use a supported DoH provider preset (Cloudflare, Google, Quad9, or OpenDNS)' ;;
+	esac
 	[ -n "$auth_method" ] || auth_method=eap-mschapv2
 	rm -f "$client_input_file"
 	[ -z "$extra" ] || die 'Client input contains unexpected fields'
@@ -187,7 +190,12 @@ consume_client_input() {
 	pid_lock_release "$config_lock_dir"
 	trap - INT TERM HUP
 
-	[ "$mode" = set ] || return 0
+	if [ "$mode" = save ]; then
+		if [ -x /usr/libexec/ikev2-domain-router ] && ip link show ipsec-out >/dev/null 2>&1; then
+			/usr/libexec/ikev2-domain-router tunnel-dns-check >/dev/null 2>&1 || :
+		fi
+		return 0
+	fi
 	if [ "$(getv globals configured)" = 1 ]; then
 		if [ "$enabled" = 1 ]; then
 			start_action client-connect

@@ -3,7 +3,7 @@
 'use strict';
 'require view';
 'require fs';
-'require ikev2-manager.shared-v24 as common';
+'require ikev2-manager.shared-v25 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -604,7 +604,7 @@ return view.extend({
 			_('Selected domains receive stable FakeIP addresses. Only connections to those addresses from covered networks enter the IKEv2 path.') :
 			_('dnsmasq currently classifies domains by their public IP addresses. Existing connections may keep an earlier WAN route after an address changes.') ]);
 		var engineButton = E('button', {
-			'class': 'cbi-button ' + (fakeipActive ? 'cbi-button-reset' : 'cbi-button-apply')
+			'class': 'cbi-button ' + (fakeipActive ? 'cbi-button-reset' : 'cbi-button-action')
 		}, [ fakeipActive ? _('Use standard mode') : _('Enable reliable mode') ]);
 		function updateEngineState(active, message) {
 			fakeipActive = active;
@@ -615,7 +615,7 @@ return view.extend({
 				_('Selected domains receive stable FakeIP addresses. Only connections to those addresses from covered networks enter the IKEv2 path.') :
 				_('dnsmasq currently classifies domains by their public IP addresses. Existing connections may keep an earlier WAN route after an address changes.');
 			engineButton.className = 'cbi-button ' +
-				(active ? 'cbi-button-reset' : 'cbi-button-apply');
+				(active ? 'cbi-button-reset' : 'cbi-button-action');
 			engineButton.textContent = active ?
 					_('Use standard mode') : _('Enable reliable mode');
 			resolverDiagnosticButton.disabled = !active;
@@ -1050,13 +1050,13 @@ return view.extend({
 
 		var domainsContent = E('div', {}, [
 			common.section(_('Iranian destinations via WAN'),
-				_('Iranian domain suffixes and public IPv4/IPv6 networks from the packaged Iran-v2ray-rules snapshot use WAN before VPN rules. The snapshot works offline and is updated with application releases.'),
+				_('Bundled domain suffixes and public IP networks bypass the VPN over WAN.'),
 				E('div', {}, [
 					common.toggleRow(iranToggle,
 						_('Send Iranian destinations directly'),
-						_('Applies to matching Iranian domains and IP networks; other destinations keep their existing routing.'),
+						'',
 						iranResult.node),
-					E('p', { 'class': 'ikev2-note' }, [
+					E('p', { 'class': 'ikev2-field-help', 'style': 'margin:8px 0 0' }, [
 						_('Current lists: %s domains, %s IP networks').format(iranStatus.domains || '0', iranStatus.cidrs || '0')
 					]),
 					E('details', { 'class': 'ikev2-advanced', 'style': 'margin-top:16px' }, [
@@ -1072,7 +1072,7 @@ return view.extend({
 					])
 				])),
 			common.section(_('Domain routing engine'),
-				_('Reliable mode keeps selected domains on the IKEv2 route even when their public addresses change. Other traffic continues through the normal WAN.'),
+				'',
 				E('div', { 'class': 'ikev2-engine' }, [
 					E('div', { 'class': 'ikev2-engine-head' }, [
 						E('div', { 'class': 'ikev2-engine-state' }, [
@@ -1229,7 +1229,7 @@ return view.extend({
 			common.styles(),
 			E('div', { 'class': 'ikev2-page' }, [
 				common.header(_('Policy Routing'),
-					_('Choose how custom destinations and devices use the VPN.'),
+					'',
 					policyPill),
 				domainsContent,
 				E('div', { 'class': 'ikev2-actions end', 'style': 'margin-top:16px' }, [

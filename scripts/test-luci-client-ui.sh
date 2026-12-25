@@ -68,7 +68,9 @@ function makeNode(tag, attrs) {
 		get firstChild() { return this.children[0] || null; },
 		classList: { add() {}, remove() {}, contains() { return false; }, toggle() {} },
 		addEventListener(name, handler) { this.listeners[name] = handler; },
-		removeAttribute() {}, setAttribute() {}, focus() {}, remove() {},
+		removeAttribute(k) { delete this.attrs[k]; },
+		setAttribute(k, v) { this.attrs[k] = String(v); },
+		focus() {}, remove() {},
 		appendChild(child) { this.children.push(child); return child; },
 		insertBefore(child) { this.children.unshift(child); return child; },
 		replaceChildren() { this.children = Array.prototype.slice.call(arguments); },
@@ -397,9 +399,35 @@ endpointRows.forEach(function(row) {
 		fail('an endpoint row rendered without its editable field');
 	rowShapes[String(selects.length)] = true;
 });
-// Router DNS and segment rows remain editable; tunnel DNS is fixed.
-if (source.indexOf("E('code', {}, [ 'https://cloudflare-dns.com/dns-query' ])") < 0)
-	fail('Tunnel DNS is not visibly fixed to Cloudflare');
+// Router DNS and segment rows remain editable; tunnel DNS offers the 4 preset logo buttons.
+const dnsProviderBtns = firstWithClass(page, 'ikev2-dns-provider-btn', []);
+if (dnsProviderBtns.length !== 4)
+	fail('expected 4 Tunnel DNS provider buttons, got ' + dnsProviderBtns.length);
+const dnsLabels = dnsProviderBtns.map(btn => btn.children[1].children[0]);
+if (dnsLabels.join(',') !== 'Cloudflare,Google,Quad9,OpenDNS')
+	fail('unexpected Tunnel DNS provider labels: ' + dnsLabels.join(','));
+dnsProviderBtns.forEach(function(btn) {
+	if (!btn.children[0] || !btn.children[0].children.length)
+		fail('Tunnel DNS provider button missing logo icon: ' + btn.attrs['data-provider']);
+});
+// Selecting Quad9 updates aria-checked and the displayed DoH endpoint.
+const quad9Btn = dnsProviderBtns.filter(btn => btn.attrs['data-provider'] === 'quad9')[0];
+quad9Btn.listeners.click();
+if (quad9Btn.attrs['aria-checked'] !== 'true')
+	fail('clicking Quad9 did not mark it selected');
+const dnsValuesNodes = firstWithClass(page, 'ikev2-tunnel-dns-values', []);
+const dnsCodes = [];
+(function visit(n) {
+	if (!n || typeof n !== 'object') return;
+	if (String(n.tagName || '').toUpperCase() === 'CODE') dnsCodes.push(n);
+	(n.children || []).forEach(visit);
+})(dnsValuesNodes[0]);
+if (!dnsCodes.length || dnsCodes[0].textContent !== 'https://dns.quad9.net/dns-query')
+	fail('selecting Quad9 did not update displayed DoH server');
+if (!dnsCodes[1] || dnsCodes[1].textContent.indexOf('9.9.9.9:53') < 0)
+	fail('selecting Quad9 did not update displayed bootstrap DNS');
+// Restore Cloudflare default for downstream checks.
+dnsProviderBtns[0].listeners.click();
 // The fallback line under a segment must not repeat a list the fields above it
 // already show; it exists to spell out what an empty field inherits.
 if (source.indexOf('var fallbackEffective = !inherits') < 0)

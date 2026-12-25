@@ -115,9 +115,20 @@ else
 	[ -f "$state/iran-cidrs.txt" ] || : >"$state/iran-cidrs.txt"
 fi
 uci set "$config.domains.iran_direct=1"
-uci set "$config.client.tunnel_dns_provider=cloudflare"
-uci set "$config.client.tunnel_dns_upstream=https://cloudflare-dns.com/dns-query"
-uci set "$config.client.tunnel_dns_bootstrap=1.1.1.1:53 1.0.0.1:53"
+cur_tdns_provider="$(uci -q get "$config.client.tunnel_dns_provider" 2>/dev/null || true)"
+cur_tdns_upstream="$(uci -q get "$config.client.tunnel_dns_upstream" 2>/dev/null || true)"
+cur_tdns_bootstrap="$(uci -q get "$config.client.tunnel_dns_bootstrap" 2>/dev/null || true)"
+case "${cur_tdns_provider}|${cur_tdns_upstream}|${cur_tdns_bootstrap}" in
+	'cloudflare|https://cloudflare-dns.com/dns-query|1.1.1.1:53 1.0.0.1:53' | \
+	'google|https://dns.google/dns-query|8.8.8.8:53 8.8.4.4:53' | \
+	'quad9|https://dns.quad9.net/dns-query|9.9.9.9:53 149.112.112.112:53' | \
+	'opendns|https://doh.opendns.com/dns-query|208.67.222.222:53 208.67.220.220:53') ;;
+	*)
+		uci set "$config.client.tunnel_dns_provider=cloudflare"
+		uci set "$config.client.tunnel_dns_upstream=https://cloudflare-dns.com/dns-query"
+		uci set "$config.client.tunnel_dns_bootstrap=1.1.1.1:53 1.0.0.1:53"
+		;;
+esac
 uci set "$config.globals.schema_version=3"
 uci set "$config.globals.client_only_schema=1"
 uci commit "$config"

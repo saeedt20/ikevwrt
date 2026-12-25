@@ -180,14 +180,14 @@ define Package/luci-app-ikev2-manager/install
 	$(INSTALL_DATA) ./luci-ikev2-manager/acl.json $(1)/usr/share/rpcd/acl.d/luci-app-ikev2-manager.json
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/ikev2-manager
-	$(INSTALL_DATA) ./luci-ikev2-manager/shared.js $(1)/www/luci-static/resources/ikev2-manager/shared-v24.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/shared.js $(1)/www/luci-static/resources/ikev2-manager/shared-v25.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/status/include
 	$(INSTALL_DATA) ./luci-ikev2-manager/status-widget.js $(1)/www/luci-static/resources/view/status/include/06_ikev2-manager-v3.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-manager
 	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v16.js
-	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v16.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v17.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-domains
 	$(INSTALL_DATA) ./luci-ikev2-domains/editor.js $(1)/www/luci-static/resources/view/ikev2-domains/editor-v18.js
@@ -212,9 +212,11 @@ rm -rf /tmp/luci-modulecache
 	/www/luci-static/resources/ikev2-manager/shared-v5.js \
 	/www/luci-static/resources/ikev2-manager/shared-v6.js \
 	/www/luci-static/resources/ikev2-manager/shared-v23.js \
+	/www/luci-static/resources/ikev2-manager/shared-v24.js \
 	/www/luci-static/resources/view/status/include/06_ikev2-manager-v2.js \
 	/www/luci-static/resources/view/ikev2-manager/client.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v15.js \
+	/www/luci-static/resources/view/ikev2-manager/client-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/settings.js \
 	/www/luci-static/resources/view/ikev2-manager/setup.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v15.js \
