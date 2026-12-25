@@ -116,13 +116,20 @@ default_route_devices() {
 		done
 }
 
+global_vpn_enabled() {
+	[ "$(uci -q get "$config.domains.routing_mode" 2>/dev/null || echo split)" = global ] &&
+		[ "$(uci -q get "$config.domains.paused" 2>/dev/null || echo 0)" != 1 ]
+}
+
 collect_policy_ifaces() {
-	local sources="$1" wan="$2" dns_enforce block_dot interface device
+	local sources="$1" wan="$2" dns_enforce block_dot global_vpn interface device
 	: >"$sources"
 	: >"$wan"
 	dns_enforce="$(uci -q get "$config.globals.dns_enforce" 2>/dev/null || echo 0)"
 	block_dot="$(uci -q get "$config.globals.block_dot" 2>/dev/null || echo 0)"
-	[ "$dns_enforce" = 1 ] || [ "$block_dot" = 1 ] || return 0
+	global_vpn=0
+	global_vpn_enabled && global_vpn=1
+	[ "$dns_enforce" = 1 ] || [ "$block_dot" = 1 ] || [ "$global_vpn" = 1 ] || return 0
 	for interface in $(uci -q get "$config.globals.source_interface" 2>/dev/null || true); do
 		device="$(network_device "$interface" || true)"
 		[ -n "$device" ] || {
@@ -134,7 +141,7 @@ collect_policy_ifaces() {
 	sort -u "$sources" >"${sources}.sorted" || return 1
 	mv "${sources}.sorted" "$sources" || return 1
 	[ -s "$sources" ] || {
-		printf '%s\n' 'DNS policy has no protected network devices' >&2
+		printf '%s\n' 'Routing policy has no protected network devices' >&2
 		return 1
 	}
 	[ "$block_dot" = 1 ] || return 0
@@ -233,6 +240,16 @@ runtime_matches() {
 			expected=$((expected + 1))
 		done <"$file"
 	done
+	if global_vpn_enabled; then
+		line="$(grep -F 'comment "ikev2-device:global-vpn"' "$listing" || true)"
+		[ -n "$line" ] || return 1
+		expected_mark="meta mark & $ike_clear | $ike_mark"
+		canonical_clear="$(printf '0x%08x' "$((ike_clear | ike_mark))")"
+		canonical_mark="meta mark & $canonical_clear | $ike_mark"
+		printf '%s\n' "$line" | grep -Fq "$expected_mark" ||
+			printf '%s\n' "$line" | grep -Fq "$canonical_mark" || return 1
+		expected=$((expected + 1))
+	fi
 	actual="$(grep -c 'comment "ikev2-device:' "$listing" 2>/dev/null || true)"
 	[ "$actual" -eq "$expected" ]
 }
@@ -405,7 +422,22 @@ write_fakeip_rules() {
 				"$kind" "$proto" "$mark" "$port"
 		done
 	done
+	if global_vpn_enabled; then
+		for proto in tcp udp; do
+			printf '    iifname @source_ifaces ip saddr != @exclude_ipv4 ip daddr 198.18.0.0/15 meta l4proto %s meta mark set 0x00400002 tproxy ip to 127.0.0.1:1604 counter accept\n' \
+				"$proto"
+		done
+	fi
 	printf '  }\n\n'
+}
+
+wan_pbr_mark_values() {
+	local iface rule
+	iface="$(uci -q get "$config.globals.wan_interface" 2>/dev/null || echo wan)"
+	case "$iface" in '' | *[!A-Za-z0-9_]*) iface=wan ;; esac
+	rule="$(pbr_mark_rule "pbr_${iface}")"
+	[ -n "$rule" ] || rule="$(pbr_mark_rule pbr_wan)"
+	mark_values "$rule"
 }
 
 sync_runtime() {
@@ -417,7 +449,7 @@ sync_runtime() {
 		printf '%s\n' 'Unable to derive the active IKEv2 PBR mark' >&2
 		return 1
 	}
-	wan_values="$(mark_values "$(pbr_mark_rule pbr_wan)")" || {
+	wan_values="$(wan_pbr_mark_values)" || {
 		printf '%s\n' 'Unable to derive the active WAN PBR mark' >&2
 		return 1
 	}
@@ -452,6 +484,7 @@ sync_runtime() {
 
 	signature="$({
 		printf 'fakeip=%s\n' "$(fakeip_policy_enabled && echo 1 || echo 0)"
+		printf 'global=%s\n' "$(global_vpn_enabled && echo 1 || echo 0)"
 		printf 'ike=%s/%s\nwan=%s/%s\nfull\n' "$ike_clear" "$ike_mark" "$wan_clear" "$wan_mark"
 		cat "$full"
 		printf 'excluded\n'
@@ -505,6 +538,10 @@ EOF
 		fakeip_policy_enabled && printf '    jump fakeip_policy\n'
 		write_route_rules "$excluded" exclude "$wan_clear" "$wan_mark"
 		write_route_rules "$full" fullroute "$ike_clear" "$ike_mark"
+		if global_vpn_enabled; then
+			printf '    iifname @source_ifaces fib daddr type != { local, broadcast, multicast } ip daddr != { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } meta mark set meta mark & %s | %s counter accept comment "ikev2-device:global-vpn"\n' \
+				"$ike_clear" "$ike_mark"
+		fi
 		printf '  }\n\n'
 		if [ "$dns_enforce" = 1 ]; then
 			cat <<'EOF'
@@ -573,7 +610,7 @@ check_runtime() {
 	collect_sources "$work/full" "$work/excluded" "$work/dpi" "$work/dns" || return 1
 	collect_policy_ifaces "$work/sources" "$work/wan" || return 1
 	ike_values="$(mark_values "$(pbr_mark_rule pbr_ikev2out)")" || return 1
-	wan_values="$(mark_values "$(pbr_mark_rule pbr_wan)")" || return 1
+	wan_values="$(wan_pbr_mark_values)" || return 1
 	ike_clear="${ike_values%% *}"
 	ike_mark="${ike_values#* }"
 	wan_clear="${wan_values%% *}"

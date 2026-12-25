@@ -28,13 +28,13 @@ rpcd `file exec` ACL in `luci-ikev2-manager/acl.json`.
 
 | helper | source | owns |
 | --- | --- | --- |
-| `ikev2-manager-system` | `ikev2-manager-runtime/ikev2-manager-system.sh` | system state, dependencies, DNS transactions, DNS segments, device policy, routing pause |
-| `ikev2-manager` | `luci-ikev2-manager/ikev2-manager.sh` | outbound client, credentials, certificate uploads and raw client config |
-| `ikev2-domain-router` | `ikev2-manager-runtime/ikev2-domain-router.sh` | sing-box FakeIP engine, tunnel DNS, nftables rules |
-| `ikev2-device-routing` | `ikev2-manager-runtime/ikev2-device-routing.sh` | per-device policy marks and their nft chains |
+| `ikev2-manager-system` | `ikev2-manager-runtime/ikev2-manager-system.sh` | system state, dependencies, DNS transactions, DNS segments, device policy, routing pause/mode, backup/restore |
+| `ikev2-manager` | `luci-ikev2-manager/ikev2-manager.sh` | outbound client, credentials, certificate/CA uploads, tunnel DNS async, failover, server probe, route check, self-test, redacted logs |
+| `ikev2-domain-router` | `ikev2-manager-runtime/ikev2-domain-router.sh` | sing-box FakeIP engine, 4-provider tunnel DNS, nftables rules |
+| `ikev2-device-routing` | `ikev2-manager-runtime/ikev2-device-routing.sh` | per-device policy marks, Global VPN mode, and their nft chains |
 | `ikev2-client-migrate` | `ikev2-manager-runtime/ikev2-client-migrate.sh` | private legacy backup and client-only migration |
-| `ikev2-health` | `ikev2-manager-runtime/ikev2-health.sh` | the watcher loop: FakeIP repair, Cloudflare tunnel DNS health |
-| `ikev2-devices` | `luci-ikev2-domains/ikev2-devices.sh` | LAN inventory the pages read |
+| `ikev2-health` | `ikev2-manager-runtime/ikev2-health.sh` | the watcher loop: FakeIP repair, exit IP telemetry, opt-in tunnel auto-recovery, tunnel DNS health |
+| `ikev2-devices` | `luci-ikev2-domains/ikev2-devices.sh` | LAN inventory and static DHCP lease pinning (`pin-lease`) |
 | `ikev2-domains-community` | `luci-ikev2-domains/community-domains.sh` | service catalogue and destination lists |
 | `ikev2-sync-vips` | `ikev2-manager-runtime/ikev2-sync-vips.sh` | virtual IP reconciliation |
 | `ikev2-discord-voice` | `ikev2-manager-runtime/ikev2-discord-voice.sh` | Discord voice range handling |
@@ -49,13 +49,13 @@ carries a version suffix - see `luci-ikev2-manager/AGENTS.md` for why.
 
 | page | source | installed as |
 | --- | --- | --- |
-| Overview | `luci-ikev2-manager/setup.js` | `view/ikev2-manager/setup-v16.js` |
-| Outbound Tunnel | `luci-ikev2-manager/client.js` | `view/ikev2-manager/client-v17.js` |
-| Policy Routing | `luci-ikev2-domains/editor.js` | `view/ikev2-domains/editor-v18.js` |
-| Status widget | `luci-ikev2-manager/status-widget.js` | `view/status/include/06_ikev2-manager-v3.js` |
+| Overview | `luci-ikev2-manager/setup.js` | `view/ikev2-manager/setup-v17.js` |
+| Outbound Tunnel | `luci-ikev2-manager/client.js` | `view/ikev2-manager/client-v18.js` |
+| Policy Routing | `luci-ikev2-domains/editor.js` | `view/ikev2-domains/editor-v19.js` |
+| Status widget | `luci-ikev2-manager/status-widget.js` | `view/status/include/06_ikev2-manager-v4.js` |
 
 `luci-ikev2-manager/shared.js` is the English design system and
-the action lifecycle used by all of them; it installs as `shared-v25.js`.
+the action lifecycle used by all of them; it installs as `shared-v26.js`.
 `luci-ikev2-manager/menu.json` wires the pages, `acl.json` grants every helper
 call and input-file write.
 

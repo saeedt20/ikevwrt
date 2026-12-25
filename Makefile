@@ -7,7 +7,7 @@ PKG_NAME:=luci-app-ikev2-manager
 # canonical build (scripts/build-ipk.sh). These SDK literals are kept in sync
 # manually because OpenWrt's relative include path is unreliable;
 # scripts/check-version-sync.sh fails the canonical build if they drift (B3).
-PKG_VERSION:=1.14.0
+PKG_VERSION:=1.14.1
 PKG_RELEASE:=
 PKG_LICENSE:=MIT GPL-3.0-only
 PKG_MAINTAINER:=saeedt20
@@ -180,17 +180,17 @@ define Package/luci-app-ikev2-manager/install
 	$(INSTALL_DATA) ./luci-ikev2-manager/acl.json $(1)/usr/share/rpcd/acl.d/luci-app-ikev2-manager.json
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/ikev2-manager
-	$(INSTALL_DATA) ./luci-ikev2-manager/shared.js $(1)/www/luci-static/resources/ikev2-manager/shared-v25.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/shared.js $(1)/www/luci-static/resources/ikev2-manager/shared-v26.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/status/include
-	$(INSTALL_DATA) ./luci-ikev2-manager/status-widget.js $(1)/www/luci-static/resources/view/status/include/06_ikev2-manager-v3.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/status-widget.js $(1)/www/luci-static/resources/view/status/include/06_ikev2-manager-v4.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-manager
-	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v16.js
-	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v17.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v17.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v18.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-domains
-	$(INSTALL_DATA) ./luci-ikev2-domains/editor.js $(1)/www/luci-static/resources/view/ikev2-domains/editor-v18.js
+	$(INSTALL_DATA) ./luci-ikev2-domains/editor.js $(1)/www/luci-static/resources/view/ikev2-domains/editor-v19.js
 endef
 
 define Package/luci-app-ikev2-manager/postinst
@@ -213,13 +213,17 @@ rm -rf /tmp/luci-modulecache
 	/www/luci-static/resources/ikev2-manager/shared-v6.js \
 	/www/luci-static/resources/ikev2-manager/shared-v23.js \
 	/www/luci-static/resources/ikev2-manager/shared-v24.js \
+	/www/luci-static/resources/ikev2-manager/shared-v25.js \
 	/www/luci-static/resources/view/status/include/06_ikev2-manager-v2.js \
+	/www/luci-static/resources/view/status/include/06_ikev2-manager-v3.js \
 	/www/luci-static/resources/view/ikev2-manager/client.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v15.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v16.js \
+	/www/luci-static/resources/view/ikev2-manager/client-v17.js \
 	/www/luci-static/resources/view/ikev2-manager/settings.js \
 	/www/luci-static/resources/view/ikev2-manager/setup.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v15.js \
+	/www/luci-static/resources/view/ikev2-manager/setup-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v2.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v3.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v4.js \
@@ -231,7 +235,8 @@ rm -rf /tmp/luci-modulecache
 	/www/luci-static/resources/view/ikev2-domains/editor.js \
 	/www/luci-static/resources/view/ikev2-domains/editor-v2.js \
 	/www/luci-static/resources/view/ikev2-domains/editor-v3.js \
-	/www/luci-static/resources/view/ikev2-domains/editor-v17.js
+	/www/luci-static/resources/view/ikev2-domains/editor-v17.js \
+	/www/luci-static/resources/view/ikev2-domains/editor-v18.js
 # Refresh rpcd's ACL registry without restarting the daemon or invalidating
 # active LuCI sessions. New file/exec permissions otherwise remain unavailable
 # until rpcd is reloaded manually or the router is rebooted.
@@ -362,6 +367,7 @@ rm -f /etc/swanctl/x509/ikev2.pem
 rm -f /etc/swanctl/private/ikev2.key
 rm -f /etc/swanctl/x509ca/ikev2-le-isrg-root-*.pem
 rm -f /etc/swanctl/x509ca/ikev2-server-chain-*.pem
+rm -f /etc/swanctl/x509ca/ikev2-custom-ca.pem
 for service in ikev2-health ikev2-xfrm ikev2-dns-segments ikev2-domain-router; do
 	[ -x "/etc/init.d/$$service" ] || continue
 	"/etc/init.d/$$service" stop >/dev/null 2>&1 || true
@@ -377,11 +383,11 @@ rm -f /tmp/ikev2-manager-dhcp.before-deps
 rm -rf /tmp/ikev2-manager-dns-packages
 rm -f /tmp/ikev2-domains-community.log /tmp/ikev2-domains-pbr-restart.log
 rm -f /tmp/ikev2-acme.log /tmp/ikev2-acme-*.in
-rm -f /tmp/ikev2-manager-dns-*.in /tmp/ikev2-dns-action-*.error
+rm -f /tmp/ikev2-manager-dns-*.in /tmp/ikev2-dns-action-*.error /tmp/ikev2-manager-backup-*.in
 rm -f /tmp/ikev2-domains-input-*.domains /tmp/ikev2-domains-input-*.cidrs
 rm -f /tmp/ikev2-domains-input-*.services /tmp/ikev2-domain-router.log
 rm -f /tmp/ikev2-auto-connect.log /tmp/ikev2-manager-deps-backup-*.tar.gz
-rm -f /var/run/ikev2-manager-user-*.in /var/run/ikev2-manager-client-*.in
+rm -f /var/run/ikev2-manager-user-*.in /var/run/ikev2-manager-client-*.in /var/run/ikev2-manager-tdns-*.in
 rm -f /var/run/ikev2-manager-server-*.in /var/run/ikev2-manager-profile-*.in
 rm -f /var/run/ikev2-vip4
 rm -f /var/run/ikev2-manager-action.status /var/run/ikev2-system-action.status

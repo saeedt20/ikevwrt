@@ -35,35 +35,56 @@ has_proxy4() {
 }
 
 tunnel_probe() {
+	local trace ip loc
+	probe_exit_ip=''
+	probe_exit_loc=''
 	# Both endpoints can stall. Keep the probe bounded so a slow uplink cannot
 	# delay DNS, PBR and fail-closed checks later in the coordinator cycle.
-	curl -4fsS --interface ipsec-out \
+	trace="$(curl -4fsS --interface ipsec-out \
 		--connect-timeout 3 --max-time 5 \
-		https://1.1.1.1/cdn-cgi/trace 2>/dev/null |
-		grep -q '^ip=[0-9]' && return 0
-	curl -4fsS --interface ipsec-out \
+		https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
+	ip="$(printf '%s\n' "$trace" | sed -n 's/^ip=\([0-9.]*\).*/\1/p' | head -n1)"
+	if [ -n "$ip" ]; then
+		loc="$(printf '%s\n' "$trace" | sed -n 's/^loc=\([A-Za-z][A-Za-z]\).*/\1/p' | head -n1)"
+		probe_exit_ip="$ip"
+		probe_exit_loc="$loc"
+		return 0
+	fi
+	ip="$(curl -4fsS --interface ipsec-out \
 		--connect-timeout 3 --max-time 5 \
 		https://checkip.amazonaws.com 2>/dev/null |
-		grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'
+		sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1)"
+	if [ -n "$ip" ]; then
+		probe_exit_ip="$ip"
+		return 0
+	fi
+	return 1
 }
 
-probe_due() {
-	now="$1"
-	last="$(sed -n 's/^last=//p' "$probe_state" 2>/dev/null | tail -n1)"
-	case "$last" in '' | *[!0-9]*) last=0 ;; esac
-	[ $((now - last)) -ge "$probe_interval" ]
-}
-
-probe_failures() {
-	value="$(sed -n 's/^failures=//p' "$probe_state" 2>/dev/null | tail -n1)"
-	case "$value" in '' | *[!0-9]*) value=0 ;; esac
-	printf '%s\n' "$value"
+load_probe_state() {
+	probe_last=0
+	failures=0
+	exit_ip=''
+	exit_loc=''
+	[ -r "$probe_state" ] || return 0
+	while IFS='=' read -r k v; do
+		case "$k" in
+			last) probe_last="$v" ;;
+			failures) failures="$v" ;;
+			exit_ip) exit_ip="$v" ;;
+			exit_loc) exit_loc="$v" ;;
+		esac
+	done <"$probe_state"
+	case "$probe_last" in '' | *[!0-9]*) probe_last=0 ;; esac
+	case "$failures" in '' | *[!0-9]*) failures=0 ;; esac
 }
 
 save_probe() {
 	{
 		printf 'last=%s\n' "$1"
 		printf 'failures=%s\n' "$2"
+		[ -z "${3:-}" ] || printf 'exit_ip=%s\n' "$3"
+		[ -z "${4:-}" ] || printf 'exit_loc=%s\n' "$4"
 	} >"${probe_state}.new"
 	mv "${probe_state}.new" "$probe_state"
 }
@@ -227,21 +248,36 @@ while true; do
 		if /usr/libexec/ikev2-sync-vips &&
 			/usr/share/pbr/pbr.user.ikev2out; then
 			now="$(date +%s)"
-			failures="$(probe_failures)"
-			if probe_due "$now"; then
+			load_probe_state
+			if [ $((now - probe_last)) -ge "$probe_interval" ]; then
 				if tunnel_probe; then
 					failures=0
+					exit_ip="$probe_exit_ip"
+					exit_loc="$probe_exit_loc"
 				else
 					failures=$((failures + 1))
 				fi
-				save_probe "$now" "$failures"
+				save_probe "$now" "$failures" "$exit_ip" "$exit_loc"
 			fi
 			# Public endpoints are independent third parties. Probe failures are
-			# telemetry only and must not tear down an otherwise installed SA.
+			# telemetry by default and never tear down an SA unless auto_recover=1.
 			state=up
 			[ "$routing_policy_state" = ok ] && [ "$failures" = 0 ] || state=degraded
-			printf 'state=%s updated=%s probe_failures=%s routing_policy=%s\n' \
-				"$state" "$now" "$failures" "$routing_policy_state" >"$status_file"
+			printf 'state=%s updated=%s probe_failures=%s routing_policy=%s exit_ip=%s exit_loc=%s\n' \
+				"$state" "$now" "$failures" "$routing_policy_state" "$exit_ip" "$exit_loc" >"$status_file"
+			if [ "$failures" -ge 3 ] &&
+			   [ "$(uci -q get ikev2-manager.client.auto_recover 2>/dev/null || echo 0)" = 1 ] &&
+			   ip -4 route show table main default 2>/dev/null | grep -q .; then
+				recover_cooldown="$(uci -q get ikev2-manager.client.reconnect_cooldown 2>/dev/null || echo 15)"
+				case "$recover_cooldown" in '' | *[!0-9]*) recover_cooldown=15 ;; esac
+				[ "$recover_cooldown" -ge 60 ] || recover_cooldown=60
+				if periodic_due "$now" /var/run/ikev2-auto-recover.state "$recover_cooldown"; then
+					mark_periodic "$now" /var/run/ikev2-auto-recover.state
+					logger -t ikev2-health "tunnel data probe failed $failures times; running auto-recover" || :
+					/usr/libexec/ikev2-manager auto-recover >/dev/null 2>&1 || :
+					save_probe "$now" 0 "" ""
+				fi
+			fi
 		else
 			printf 'state=degraded updated=%s\n' "$(date +%s)" >"$status_file"
 		fi

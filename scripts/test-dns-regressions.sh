@@ -151,7 +151,7 @@ grep -Fq 'Resolve all names through the tunnel' "$client"
 grep -Fq 'it also removes the fallback group' "$client"
 # The tunnel DNS block applies on its own; an unchanged path is not re-applied.
 grep -Fq 'tunnelDnsApply.addEventListener' "$client"
-grep -Fq "writeClientInput('save')" "$client"
+grep -Fq "'tunnel-dns-start'" "$client"
 grep -Fq 'if (wanted === applied)' "$client"
 # Segments are their own section and say so when the router resolver is bypassed.
 grep -Fq "dnsDisclosure(_('Destination DNS segments')" "$client"

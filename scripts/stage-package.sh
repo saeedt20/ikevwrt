@@ -80,20 +80,20 @@ done
 
 install_file 644 luci-ikev2-manager/menu.json /usr/share/luci/menu.d/luci-app-ikev2-manager.json
 install_file 644 luci-ikev2-manager/acl.json /usr/share/rpcd/acl.d/luci-app-ikev2-manager.json
-install_file 644 luci-ikev2-manager/shared.js /www/luci-static/resources/ikev2-manager/shared-v25.js
+install_file 644 luci-ikev2-manager/shared.js /www/luci-static/resources/ikev2-manager/shared-v26.js
 install_file 644 luci-ikev2-manager/status-widget.js \
-	/www/luci-static/resources/view/status/include/06_ikev2-manager-v3.js
+	/www/luci-static/resources/view/status/include/06_ikev2-manager-v4.js
 # LuCI asks for a view resource with its own version in the query string, which
 # does not move when this package is upgraded. A resource whose name never
 # changes is therefore served from the browser cache across an upgrade, which is
 # what the -vN suffixes are for.
 for view in client; do
 	install_file 644 "luci-ikev2-manager/$view.js" \
-		"/www/luci-static/resources/view/ikev2-manager/$view-v17.js"
+		"/www/luci-static/resources/view/ikev2-manager/$view-v18.js"
 done
 install_file 644 luci-ikev2-manager/setup.js \
-	/www/luci-static/resources/view/ikev2-manager/setup-v16.js
-install_file 644 luci-ikev2-domains/editor.js /www/luci-static/resources/view/ikev2-domains/editor-v18.js
+	/www/luci-static/resources/view/ikev2-manager/setup-v17.js
+install_file 644 luci-ikev2-domains/editor.js /www/luci-static/resources/view/ikev2-domains/editor-v19.js
 
 # The pages show which build is installed. Stamping it here keeps status cheap:
 # no package-manager query on every poll.
@@ -163,10 +163,17 @@ cat >"$stage/CONTROL/postinst" <<'EOF'
 rm -f /tmp/luci-indexcache
 rm -f /www/luci-static/resources/view/status/include/06_ikev2-manager.js
 rm -f /www/luci-static/resources/ikev2-manager/shared-v23.js \
+	/www/luci-static/resources/ikev2-manager/shared-v24.js \
+	/www/luci-static/resources/ikev2-manager/shared-v25.js \
 	/www/luci-static/resources/view/status/include/06_ikev2-manager-v2.js \
+	/www/luci-static/resources/view/status/include/06_ikev2-manager-v3.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v15.js \
+	/www/luci-static/resources/view/ikev2-manager/setup-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v15.js \
-	/www/luci-static/resources/view/ikev2-domains/editor-v17.js
+	/www/luci-static/resources/view/ikev2-manager/client-v16.js \
+	/www/luci-static/resources/view/ikev2-manager/client-v17.js \
+	/www/luci-static/resources/view/ikev2-domains/editor-v17.js \
+	/www/luci-static/resources/view/ikev2-domains/editor-v18.js
 rm -rf /tmp/luci-modulecache
 # Refresh rpcd's ACL registry without restarting the daemon or invalidating
 # active LuCI sessions. New file/exec permissions otherwise remain unavailable

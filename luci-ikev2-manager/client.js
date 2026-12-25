@@ -4,7 +4,7 @@
 'require view';
 'require fs';
 'require poll';
-'require ikev2-manager.shared-v25 as common';
+'require ikev2-manager.shared-v26 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -717,7 +717,7 @@ function lookupWindscribeServer(rawHost) {
 	return first ? (WINDSCRIBE_BY_HOST[first.toLowerCase()] || null) : null;
 }
 
-function buildServerPicker(initialAddress, initialRemoteId) {
+function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, onSaveFavorites) {
 	var rawAddress = String(initialAddress || '').trim();
 	var rawRemoteId = String(initialRemoteId || '').trim();
 	var matched = lookupWindscribeServer(rawAddress);
@@ -725,8 +725,60 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 	var selectedHost = matched ? matched.host : rawAddress;
 	var selectedRemoteId = matched ? matched.host : (rawRemoteId || rawAddress);
 	var isLegacy = !matched && rawAddress.length > 0;
+	var mode = 'windscribe';
+	var favorites = String(initialFavorites || '').trim().split(/[\s,]+/).filter(Boolean);
+	var rttByHost = {};
+
+	function isFavorite(host) {
+		return favorites.indexOf(host) >= 0;
+	}
+
+	var modeWindscribe = E('button', {
+		'type': 'button',
+		'class': 'ikev2-seg-btn selected',
+		'aria-pressed': 'true'
+	}, [ _('Windscribe') ]);
+	var modeCustom = E('button', {
+		'type': 'button',
+		'class': 'ikev2-seg-btn',
+		'aria-pressed': 'false'
+	}, [ _('Custom server') ]);
+	var toolbar = E('div', { 'class': 'ikev2-server-toolbar' }, [
+		E('div', { 'class': 'ikev2-segmented', 'role': 'group', 'aria-label': _('Server source') }, [
+			modeWindscribe, modeCustom
+		])
+	]);
+
+	var customAddr = input('text', rawAddress, {
+		'placeholder': 'vpn.example.net',
+		'autocomplete': 'off',
+		'aria-label': _('Remote address')
+	});
+	var customId = input('text', rawRemoteId, {
+		'placeholder': _('Same as address if blank'),
+		'autocomplete': 'off',
+		'aria-label': _('Remote identity')
+	});
+	var customPanel = E('div', {
+		'class': 'ikev2-custom-server-grid',
+		'style': 'display:none'
+	}, [
+		E('div', { 'class': 'ikev2-connection-field' }, [
+			E('label', { 'class': 'ikev2-field-label' }, [ _('Remote address') ]),
+			customAddr
+		]),
+		E('div', { 'class': 'ikev2-connection-field' }, [
+			E('label', { 'class': 'ikev2-field-label' }, [ _('Remote identity') ]),
+			customId
+		])
+	]);
 
 	var summary = E('div', { 'class': 'ikev2-server-summary' });
+	var favoritesRow = E('div', {
+		'class': 'ikev2-favorites-row',
+		'style': 'display:none',
+		'aria-label': _('Pinned servers')
+	});
 	var searchInput = input('text', '', {
 		'placeholder': _('Search country or city'),
 		'autocomplete': 'off',
@@ -740,6 +792,10 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 		'style': 'display:none'
 	}, [ '×' ]);
 	var countLabel = E('span', { 'class': 'ikev2-server-count' });
+	var searchRow = E('div', { 'class': 'ikev2-server-search-row' }, [
+		E('div', { 'class': 'ikev2-server-search-wrap' }, [ searchInput, clearBtn ]),
+		countLabel
+	]);
 	var countryGrid = E('div', {
 		'class': 'ikev2-country-grid',
 		'role': 'group',
@@ -756,12 +812,82 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 
 	var countryButtons = {};
 	var countryItems = [];
+	var activeCountry = null;
 
 	function findCountry(code) {
 		for (var i = 0; i < WINDSCRIBE_LIST.length; i++)
 			if (WINDSCRIBE_LIST[i].code === code)
 				return WINDSCRIBE_LIST[i];
 		return null;
+	}
+
+	function setMode(nextMode) {
+		mode = nextMode === 'custom' ? 'custom' : 'windscribe';
+		var isCust = mode === 'custom';
+		modeWindscribe.classList.toggle('selected', !isCust);
+		modeWindscribe.setAttribute('aria-pressed', !isCust ? 'true' : 'false');
+		modeCustom.classList.toggle('selected', isCust);
+		modeCustom.setAttribute('aria-pressed', isCust ? 'true' : 'false');
+		if (isCust && !customAddr.value.trim() && selectedHost) {
+			customAddr.value = selectedHost;
+			customId.value = selectedRemoteId || selectedHost;
+		}
+		customPanel.style.display = isCust ? '' : 'none';
+		summary.style.display = isCust ? 'none' : '';
+		favoritesRow.style.display = !isCust && favorites.length ? '' : 'none';
+		searchRow.style.display = isCust ? 'none' : '';
+		countryGrid.style.display = isCust ? 'none' : '';
+		cityPanel.style.display = !isCust && activeCountry ? '' : 'none';
+	}
+
+	modeWindscribe.addEventListener('click', function() { setMode('windscribe'); });
+	modeCustom.addEventListener('click', function() { setMode('custom'); });
+
+	function renderFavorites() {
+		if (!favorites.length) {
+			favoritesRow.style.display = 'none';
+			favoritesRow.replaceChildren();
+			return;
+		}
+		favoritesRow.style.display = mode === 'custom' ? 'none' : '';
+		favoritesRow.replaceChildren.apply(favoritesRow, favorites.map(function(host) {
+			var info = WINDSCRIBE_BY_HOST[host.toLowerCase()];
+			var active = host === selectedHost;
+			var chip = E('button', {
+				'type': 'button',
+				'class': 'ikev2-fav-chip' + (active ? ' selected' : ''),
+				'title': host
+			}, [
+				info ? renderFlag(info.code) : '',
+				E('span', {}, [ info ? info.label : host ])
+			]);
+			chip.addEventListener('click', function() {
+				if (info) {
+					selectedHost = info.host;
+					selectedRemoteId = info.host;
+					matched = info;
+					isLegacy = false;
+					selectCountry(findCountry(info.code));
+				}
+				else {
+					customAddr.value = host;
+					customId.value = host;
+					setMode('custom');
+				}
+			});
+			return chip;
+		}));
+	}
+
+	function toggleFavorite(host) {
+		var idx = favorites.indexOf(host);
+		if (idx >= 0)
+			favorites.splice(idx, 1);
+		else if (favorites.length < 12)
+			favorites.push(host);
+		renderFavorites();
+		if (onSaveFavorites)
+			onSaveFavorites(favorites.slice());
 	}
 
 	function updateSummary() {
@@ -784,7 +910,7 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 				E('div', { 'class': 'ikev2-server-summary-main' }, [
 					common.pill(_('Saved'), 'warn'),
 					E('span', { 'class': 'ikev2-server-summary-sub' }, [
-						_('Current server is outside the Windscribe list. Pick a country below to switch.')
+						_('Current server is outside the Windscribe list. Switch to Custom server to edit it.')
 					])
 				]),
 				E('code', {}, [ selectedHost ])
@@ -801,14 +927,37 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 		);
 	}
 
+	function formatRttNode(node, entry) {
+		if (!entry) {
+			node.textContent = '';
+			node.className = 'ikev2-rtt';
+			return;
+		}
+		if (entry.ok !== '1' || !entry.rtt) {
+			node.textContent = _('timeout');
+			node.className = 'ikev2-rtt bad';
+			return;
+		}
+		var ms = Number(entry.rtt);
+		node.textContent = ms + ' ms';
+		node.className = 'ikev2-rtt ' + (ms < 120 ? 'good' : (ms < 240 ? 'warn' : 'bad'));
+	}
+
 	function renderCityPanel(country) {
+		activeCountry = country || null;
 		if (!country) {
 			cityPanel.style.display = 'none';
 			cityPanel.replaceChildren();
 			return;
 		}
-		var cityButtons = country.servers.map(function(srv) {
+		var rttNodes = {};
+		var cityButtons = [];
+		var cityItems = country.servers.map(function(srv) {
 			var active = srv.host === selectedHost;
+			var pinned = isFavorite(srv.host);
+			var rttSpan = E('span', { 'class': 'ikev2-rtt' });
+			formatRttNode(rttSpan, rttByHost[srv.host]);
+			rttNodes[srv.host] = rttSpan;
 			var btn = E('button', {
 				'type': 'button',
 				'class': 'ikev2-city-btn' + (active ? ' selected' : ''),
@@ -816,9 +965,27 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 				'data-host': srv.host,
 				'title': srv.host
 			}, [
-				E('span', { 'class': 'ikev2-city-btn-name' }, [ srv.label ]),
+				E('span', { 'class': 'ikev2-city-top' }, [
+					E('span', { 'class': 'ikev2-city-btn-name' }, [ srv.label ]),
+					rttSpan
+				]),
 				E('span', { 'class': 'ikev2-city-btn-host' }, [ srv.host ])
 			]);
+			var starBtn = E('button', {
+				'type': 'button',
+				'class': 'ikev2-city-star' + (pinned ? ' pinned' : ''),
+				'aria-label': pinned ? _('Unpin server') : _('Pin server'),
+				'aria-pressed': pinned ? 'true' : 'false',
+				'title': pinned ? _('Unpin server') : _('Pin server')
+			}, [ pinned ? '★' : '☆' ]);
+			starBtn.addEventListener('click', function() {
+				toggleFavorite(srv.host);
+				var nowPinned = isFavorite(srv.host);
+				starBtn.classList.toggle('pinned', nowPinned);
+				starBtn.setAttribute('aria-pressed', nowPinned ? 'true' : 'false');
+				starBtn.textContent = nowPinned ? '★' : '☆';
+				starBtn.title = nowPinned ? _('Unpin server') : _('Pin server');
+			});
 			btn.addEventListener('click', function() {
 				selectedHost = srv.host;
 				selectedRemoteId = srv.host;
@@ -829,23 +996,64 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 					other.classList.toggle('selected', on);
 					other.setAttribute('aria-pressed', on ? 'true' : 'false');
 				});
+				renderFavorites();
 				updateSummary();
 			});
-			return btn;
+			cityButtons.push(btn);
+			return E('div', { 'class': 'ikev2-city-item' }, [ btn, starBtn ]);
 		});
-		cityPanel.style.display = '';
+
+		var probeResult = common.inlineResult();
+		var probeBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button'
+		}, [ _('Test latency') ]);
+		probeBtn.addEventListener('click', function() {
+			var hosts = country.servers.slice(0, 10).map(function(s) { return s.host; });
+			return common.runAction({
+				button: probeBtn,
+				result: probeResult,
+				busy: _('Probing...'),
+				failure: _('Probe failed'),
+				run: function() {
+					return common.execChecked(helper, [ 'probe-servers', hosts.join(',') ],
+						_('Latency test failed')).then(function(response) {
+						((response && response.stdout) || '').replace(/\r/g, '').split('\n').forEach(function(line) {
+							if (!line.trim()) return;
+							var rec = {};
+							line.split('\t').forEach(function(part) {
+								var eq = part.indexOf('=');
+								if (eq > 0) rec[part.slice(0, eq)] = part.slice(eq + 1);
+							});
+							if (rec.host) {
+								rttByHost[rec.host] = rec;
+								if (rttNodes[rec.host])
+									formatRttNode(rttNodes[rec.host], rec);
+							}
+						});
+						probeResult.clear();
+					});
+				}
+			});
+		});
+
+		cityPanel.style.display = mode === 'custom' ? 'none' : '';
 		cityPanel.replaceChildren(
 			E('div', { 'class': 'ikev2-city-panel-head' }, [
 				E('span', { 'class': 'ikev2-city-panel-title' }, [
 					renderFlag(country.code),
-					E('span', {}, [ country.name ])
+					E('span', {}, [ country.name ]),
+					E('span', { 'class': 'ikev2-server-count' }, [
+						country.servers.length === 1 ? _('1 server') :
+							_('%d servers').format(country.servers.length)
+					])
 				]),
-				E('span', { 'class': 'ikev2-server-count' }, [
-					country.servers.length === 1 ? _('1 server') :
-						_('%d servers').format(country.servers.length)
+				E('span', { 'class': 'ikev2-city-panel-actions' }, [
+					probeResult.node,
+					probeBtn
 				])
 			]),
-			E('div', { 'class': 'ikev2-city-grid' }, cityButtons)
+			E('div', { 'class': 'ikev2-city-grid' }, cityItems)
 		);
 	}
 
@@ -870,6 +1078,7 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 		}
 		isLegacy = false;
 		renderCityPanel(country);
+		renderFavorites();
 		updateSummary();
 	}
 
@@ -921,21 +1130,32 @@ function buildServerPicker(initialAddress, initialRemoteId) {
 
 	updateFilter();
 	renderCityPanel(selectedCode ? findCountry(selectedCode) : null);
+	renderFavorites();
 	updateSummary();
 
 	return {
 		input: searchInput,
+		customAddressInput: customAddr,
+		customIdentityInput: customId,
+		modeCustomButton: modeCustom,
+		modeWindscribeButton: modeWindscribe,
 		node: E('div', { 'class': 'ikev2-server-picker' }, [
+			toolbar,
 			summary,
-			E('div', { 'class': 'ikev2-server-search-row' }, [
-				E('div', { 'class': 'ikev2-server-search-wrap' }, [ searchInput, clearBtn ]),
-				countLabel
-			]),
+			favoritesRow,
+			searchRow,
 			countryGrid,
-			cityPanel
+			cityPanel,
+			customPanel
 		]),
-		address: function() { return selectedHost; },
-		remoteId: function() { return selectedRemoteId || selectedHost; },
+		address: function() {
+			return mode === 'custom' ? customAddr.value.trim() : selectedHost;
+		},
+		remoteId: function() {
+			if (mode === 'custom')
+				return customId.value.trim() || customAddr.value.trim();
+			return selectedRemoteId || selectedHost;
+		},
 		selectCountry: function(code) { selectCountry(findCountry(code)); }
 	};
 }
@@ -987,14 +1207,19 @@ return view.extend({
 		var lastGatewayKey = '';
 		var gatewayCard = liveCard(_('Remote gateway'));
 		gatewayCard.node.insertBefore(gatewayFlag, gatewayCard.value);
+		var exitCard = liveCard(_('Exit IP'));
 		var virtualCard = liveCard(_('Virtual IPv4'));
 		var trafficCard = liveCard(_('Current session'));
+		var cipherDetail = E('div', { 'class': 'ikev2-card-detail' });
 		var accumulatedTrafficCard = liveCard(_('Total tunnel traffic'));
+		var tunnelDnsWarnPill = common.pill('', 'warn');
+		tunnelDnsWarnPill.style.display = 'none';
 
 		function updateConnectionView() {
+			var stalled = Boolean(child && value.health === 'degraded');
 			common.setPill(statusPill,
-				child ? _('Connected') : _('Disconnected'),
-				child ? 'good' : 'bad');
+				stalled ? _('Stalled') : (child ? _('Connected') : _('Disconnected')),
+				stalled ? 'warn' : (child ? 'good' : 'bad'));
 			common.setPill(rawModePill,
 				customMode ? _('Override active') : _('Generated'),
 				customMode ? 'warn' : 'good');
@@ -1021,6 +1246,11 @@ return view.extend({
 			gatewayCard.value.textContent = outbound ? outbound['remote-host'] :
 				(value.remote_address || '-');
 			gatewayCard.detail.textContent = liveId;
+			exitCard.value.textContent = child && value.exit_ip ? value.exit_ip : '-';
+			exitCard.detail.textContent = child ?
+				(stalled ? _('%d failed health probes').format(Number(value.probe_failures || 0)) :
+					(value.exit_loc ? _('Country: %s').format(value.exit_loc) : _('Waiting for probe'))) :
+				'';
 			virtualCard.value.textContent = outbound && (outbound['local-vips'] || [])[0] || '-';
 			virtualCard.detail.textContent = child ?
 				_('Connected for %s').format(common.formatDuration(outbound.established)) : '';
@@ -1031,6 +1261,14 @@ return view.extend({
 				_('Down %s, up %s').format(common.formatBytes(down), common.formatBytes(up)) +
 					', ' + _('Counter age: %s').format(common.formatDuration(child['install-time'])) :
 				_('No active traffic SA');
+			var cipherParts = [];
+			if (child && child['encr-alg'])
+				cipherParts.push('ESP ' + child['encr-alg'] + (child['encr-keysize'] ? '-' + child['encr-keysize'] : ''));
+			else if (outbound && outbound['encr-alg'])
+				cipherParts.push('IKE ' + outbound['encr-alg'] + (outbound['encr-keysize'] ? '-' + outbound['encr-keysize'] : ''));
+			if (outbound && (outbound['nat-any'] === 'yes' || String(outbound['remote-port']) === '4500'))
+				cipherParts.push('NAT-T');
+			cipherDetail.textContent = cipherParts.join(', ');
 			var interfacePresent = value.interface_present === '1';
 			var totalDown = Number(value.interface_bytes_in || 0);
 			var totalUp = Number(value.interface_bytes_out || 0);
@@ -1040,6 +1278,14 @@ return view.extend({
 				_('Down %s, up %s').format(common.formatBytes(totalDown), common.formatBytes(totalUp)) +
 					', ' + _('since ipsec-out was created') :
 				_('ipsec-out is unavailable');
+			var dnsFailures = Number(value.tunnel_dns_failures || 0);
+			if (dnsFailures > 0) {
+				tunnelDnsWarnPill.style.display = '';
+				common.setPill(tunnelDnsWarnPill, _('%d probe failures').format(dnsFailures), 'warn');
+			}
+			else {
+				tunnelDnsWarnPill.style.display = 'none';
+			}
 		}
 
 		function refreshClientState() {
@@ -1060,7 +1306,12 @@ return view.extend({
 			return refreshClientState();
 		}, 5);
 		var enabled = input('checkbox', value.enabled);
-		var serverPicker = buildServerPicker(value.remote_address, value.remote_id);
+		var serverPicker = buildServerPicker(value.remote_address, value.remote_id,
+			value.favorite_servers, function(nextFavorites) {
+				L.resolveDefault(fs.exec(helper, [
+					'client-favorites', nextFavorites.length ? nextFavorites.join(',') : 'none'
+				]), null);
+			});
 		var username = input('text', value.username, { 'autocomplete': 'off' });
 		var authMethodSelect = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'eap-mschapv2', 'selected': (value.auth_method || 'eap-mschapv2') === 'eap-mschapv2' ? '' : null }, [ 'EAP-MSCHAPv2' ]),
@@ -1073,6 +1324,14 @@ return view.extend({
 		var clientKey = input('text', value.client_key || '', {
 			'placeholder': '/etc/ikev2-manager/client.key'
 		});
+		var serverCa = input('text', value.server_ca || '', {
+			'placeholder': '/etc/ikev2-manager/ca.pem'
+		});
+		var backupServers = input('text', value.backup_servers || '', {
+			'placeholder': 'nl.windscribe.com de.windscribe.com',
+			'autocomplete': 'off'
+		});
+		var autoRecover = input('checkbox', value.auto_recover || '0');
 		function materialPicker(field, kind) {
 			var chosen = E('input', {
 				'type': 'file',
@@ -1125,6 +1384,7 @@ return view.extend({
 		}
 		var clientCertPicker = materialPicker(clientCert, 'cert');
 		var clientKeyPicker = materialPicker(clientKey, 'key');
+		var serverCaPicker = materialPicker(serverCa, 'ca');
 		var password = input('password', '', {
 			'placeholder': _('Leave blank to keep the current password'),
 			'autocomplete': 'new-password'
@@ -1219,7 +1479,7 @@ return view.extend({
 		var tunnelDnsUpstreamCode = E('code', {}, [ selectedTunnelDns.doh ]);
 		var tunnelDnsBootstrapCode = E('code', {}, [ selectedTunnelDns.bootstrap.replace(/\s+/g, '  ') ]);
 		var tunnelDnsButtons = {};
-		function selectTunnelDnsProvider(id) {
+		function selectTunnelDnsProvider(id, moveFocus) {
 			selectedTunnelDns = findTunnelDnsProvider(id);
 			TUNNEL_DNS_PROVIDERS.forEach(function(item) {
 				var active = item.id === selectedTunnelDns.id;
@@ -1227,6 +1487,9 @@ return view.extend({
 				if (btn) {
 					btn.classList.toggle('selected', active);
 					btn.setAttribute('aria-checked', active ? 'true' : 'false');
+					btn.setAttribute('tabindex', active ? '0' : '-1');
+					if (active && moveFocus)
+						btn.focus();
 				}
 			});
 			tunnelDnsUpstreamCode.textContent = selectedTunnelDns.doh;
@@ -1236,13 +1499,14 @@ return view.extend({
 			'class': 'ikev2-dns-provider-grid',
 			'role': 'radiogroup',
 			'aria-label': _('Tunnel DNS provider')
-		}, TUNNEL_DNS_PROVIDERS.map(function(item) {
+		}, TUNNEL_DNS_PROVIDERS.map(function(item, idx) {
 			var active = item.id === selectedTunnelDns.id;
 			var btn = E('button', {
 				'type': 'button',
 				'class': 'ikev2-dns-provider-btn' + (active ? ' selected' : ''),
 				'role': 'radio',
 				'aria-checked': active ? 'true' : 'false',
+				'tabindex': active ? '0' : '-1',
 				'data-provider': item.id,
 				'title': item.desc
 			}, [
@@ -1251,7 +1515,16 @@ return view.extend({
 				]),
 				E('span', { 'class': 'ikev2-dns-provider-name' }, [ item.label ])
 			]);
-			btn.addEventListener('click', function() { selectTunnelDnsProvider(item.id); });
+			btn.addEventListener('click', function() { selectTunnelDnsProvider(item.id, false); });
+			btn.addEventListener('keydown', function(ev) {
+				var step = 0;
+				if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') step = 1;
+				else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') step = -1;
+				if (!step) return;
+				if (ev.preventDefault) ev.preventDefault();
+				var next = (idx + step + TUNNEL_DNS_PROVIDERS.length) % TUNNEL_DNS_PROVIDERS.length;
+				selectTunnelDnsProvider(TUNNEL_DNS_PROVIDERS[next].id, true);
+			});
 			tunnelDnsButtons[item.id] = btn;
 			return btn;
 		}));
@@ -1321,23 +1594,23 @@ return view.extend({
 				});
 		});
 
-			function writeClientInput(mode) {
-				var tunnelUpstream = tunnelDnsUpstream.values();
-				var tunnelBootstrap = tunnelDnsBootstrap.values();
-				if (!tunnelUpstream.length || !tunnelUpstream.every(function(endpoint) {
-					return validDnsEndpoint('doh', endpoint);
-				}))
-					return Promise.reject(new Error(_('Tunnel DNS requires valid HTTPS endpoints.')));
-				if (!tunnelBootstrap.length || !tunnelBootstrap.every(function(endpoint) {
-					return validBootstrapEndpoint(endpoint) && /:53$/.test(endpoint);
-				}))
-					return Promise.reject(new Error(_('Tunnel DNS bootstrap requires IPv4 addresses on port 53.')));
-				var selectedAddress = serverPicker.address();
-				var selectedRemoteId = serverPicker.remoteId();
-				if (enabled.checked && !selectedAddress)
-					return Promise.reject(new Error(_('Select a Windscribe server location first.')));
-				var token = common.inputToken();
-				var payload = [
+		function writeClientInput(mode) {
+			var tunnelUpstream = tunnelDnsUpstream.values();
+			var tunnelBootstrap = tunnelDnsBootstrap.values();
+			if (!tunnelUpstream.length || !tunnelUpstream.every(function(endpoint) {
+				return validDnsEndpoint('doh', endpoint);
+			}))
+				return Promise.reject(new Error(_('Tunnel DNS requires valid HTTPS endpoints.')));
+			if (!tunnelBootstrap.length || !tunnelBootstrap.every(function(endpoint) {
+				return validBootstrapEndpoint(endpoint) && /:53$/.test(endpoint);
+			}))
+				return Promise.reject(new Error(_('Tunnel DNS bootstrap requires IPv4 addresses on port 53.')));
+			var selectedAddress = serverPicker.address();
+			var selectedRemoteId = serverPicker.remoteId();
+			if (enabled.checked && !selectedAddress)
+				return Promise.reject(new Error(_('Select a server location or enter a custom server address first.')));
+			var token = common.inputToken();
+			var payload = [
 				mode,
 				enabled.checked ? '1' : '0',
 				selectedAddress,
@@ -1352,11 +1625,14 @@ return view.extend({
 				tunnelBootstrap.join(' '),
 				authMethodSelect.value,
 				clientCert.value.trim(),
-				clientKey.value.trim()
+				clientKey.value.trim(),
+				serverCa.value.trim(),
+				backupServers.value.trim(),
+				autoRecover.checked ? '1' : '0'
 			].join('\n') + '\n';
-				return fs.write('/var/run/ikev2-manager-client-' + token + '.in', payload, 384 /* 0600 */)
-					.then(function() { return token; });
-			}
+			return fs.write('/var/run/ikev2-manager-client-' + token + '.in', payload, 384 /* 0600 */)
+				.then(function() { return token; });
+		}
 
 		function runClientInputJob(button, mode, busy, success, failure, timeout) {
 				return writeClientInput(mode).then(function(token) {
@@ -1692,34 +1968,62 @@ return view.extend({
 		syncDnsVisibility();
 		dnsManaged.addEventListener('change', syncDnsVisibility);
 
-		// One Apply for the whole block. The servers are stored with the client
-		// profile in save mode, which does not reconnect, and the resolution path
-		// goes through its own validated helper. An unchanged path is not
-		// re-applied, so editing a server list never restarts the resolver.
+		// Tunnel DNS has its own decoupled async path: saving a provider never
+		// touches VPN credentials or restarts the IKEv2 tunnel, and live probing
+		// happens in a background job so LuCI RPC never times out.
 		tunnelDnsApply.addEventListener('click', function() {
 			var wanted = tunnelResolve.checked ? '1' : '0';
 			var applied = dnsValue.tunnel_resolve === '1' ? '1' : '0';
+			var tunnelUpstream = tunnelDnsUpstream.values();
+			var tunnelBootstrap = tunnelDnsBootstrap.values();
 			return common.runAction({
 				button: tunnelDnsApply,
 				result: tunnelDnsResult,
-				busy: _('Applying tunnel DNS...'),
+				busy: _('Verifying and applying tunnel DNS...'),
 				failure: _('Could not apply tunnel DNS'),
 				run: function() {
-					return writeClientInput('save').then(function(token) {
-						return common.execChecked(helper, [ 'client-input', token ],
-							_('Could not save the tunnel DNS servers'));
-					}).then(function() {
-						if (wanted === applied)
-							return null;
-						return common.execChecked('/usr/libexec/ikev2-domain-router',
-							[ 'tunnel-resolve', wanted ],
-							_('Could not change the resolution path'));
-					});
+					var token = common.inputToken();
+					var payload = [
+						selectedTunnelDns.id,
+						tunnelUpstream.join(' '),
+						tunnelBootstrap.join(' ')
+					].join('\n') + '\n';
+					return fs.write('/var/run/ikev2-manager-tdns-' + token + '.in', payload, 384)
+						.then(function() {
+							return common.execChecked(helper, [ 'tunnel-dns-start', token ],
+								_('Could not start tunnel DNS update'));
+						})
+						.then(function(response) {
+							var started = common.parseKeyValues((response && response.stdout) || '');
+							if (!started.action_id)
+								throw new Error(_('Action did not start'));
+							return common.pollAction(helper,
+								[ 'action-status', started.action_id ], started.action_id, {
+									timeout: 60000,
+									interval: 1000,
+									onProgress: function(st) {
+										if (st.message)
+											tunnelDnsResult.busy(_(st.message));
+									}
+								});
+						})
+						.then(function(st) {
+							if (!st)
+								throw new Error(_('Tunnel DNS update timed out'));
+							if (st.state === 'error')
+								throw new Error(st.message ? _(st.message) : _('Could not apply tunnel DNS'));
+							if (wanted === applied)
+								return st;
+							return common.execChecked('/usr/libexec/ikev2-domain-router',
+								[ 'tunnel-resolve', wanted ],
+								_('Could not change the resolution path')).then(function() { return st; });
+						});
 				},
-				onSuccess: function() {
+				onSuccess: function(st) {
 					dnsValue.tunnel_resolve = wanted;
 					routerDnsBypassNote.style.display = wanted === '1' ? '' : 'none';
-					tunnelDnsResult.ok(wanted === applied ? _('Tunnel DNS saved.') :
+					tunnelDnsResult.ok(wanted === applied ?
+						((st && st.message) ? _(st.message) : _('Tunnel DNS updated.')) :
 						(wanted === '1' ? _('Saved. All names now resolve through the tunnel.') :
 							_('Saved. Ordinary names resolve over WAN again.')));
 					return refreshClientState();
@@ -1798,12 +2102,107 @@ return view.extend({
 
 		updateDnsState({ stdout: (data[4] && data[4].stdout) || '' });
 
+		// Self-test and sanitized logs live inside collapsed sidebar disclosures.
+		var selfTestResult = common.inlineResult();
+		var selfTestOutput = E('div', { 'class': 'ikev2-selftest-grid', 'style': 'display:none' });
+		var selfTestBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-action'
+		}, [ _('Run self-test') ]);
+		selfTestBtn.addEventListener('click', function() {
+			return common.runAction({
+				button: selfTestBtn,
+				result: selfTestResult,
+				busy: _('Testing...'),
+				failure: _('Self-test failed'),
+				run: function() {
+					return common.execChecked(helper, [ 'self-test' ], _('Self-test failed'))
+						.then(function(res) {
+							var st = common.parseKeyValues((res && res.stdout) || '');
+							function row(label, val, tone) {
+								return E('div', { 'class': 'ikev2-selftest-row' }, [
+									E('span', {}, [ label ]),
+									tone ? common.pill(val, tone) : E('code', {}, [ val || '-' ])
+								]);
+							}
+							var exitText = st.exit_ip ?
+								st.exit_ip + (st.exit_loc ? ' (' + st.exit_loc + ')' : '') +
+								(st.exit_rtt ? ' ' + st.exit_rtt + ' ms' : '') : '-';
+							var tdnsTone = st.tunnel_dns_probe === 'ok' ? 'good' :
+								(st.tunnel_dns_probe === 'fail' ? 'bad' : 'neutral');
+							var tdnsVal = st.tunnel_dns_probe === 'ok' ? _('Reachable') :
+								(st.tunnel_dns_probe === 'fail' ? _('Failed') : _('Not tested'));
+							selfTestOutput.style.display = '';
+							selfTestOutput.replaceChildren(
+								row(_('Tunnel SA'), st.tunnel_sa === 'up' ? _('Up') : _('Down'),
+									st.tunnel_sa === 'up' ? 'good' : 'bad'),
+								row(_('Exit IP'), exitText, null),
+								row(_('Tunnel DNS'), tdnsVal, tdnsTone),
+								row(_('Fail-closed'), st.failclosed === 'active' ? _('Active') : _('Missing'),
+									st.failclosed === 'active' ? 'good' : 'bad'),
+								row(_('Iran direct'), st.iran_direct === '1' ?
+									_('%s domains').format(st.iran_domains || '0') : _('Off'),
+									st.iran_direct === '1' ? 'good' : 'neutral'),
+								row(_('Mode'), st.routing_mode === 'global' ? _('Global') : _('Split'), 'neutral')
+							);
+							selfTestResult.clear();
+						});
+				}
+			});
+		});
+
+		var logsResult = common.inlineResult();
+		var logsPre = E('pre', { 'class': 'ikev2-log-viewer', 'style': 'display:none' });
+		var logsLoadBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-action'
+		}, [ _('Load logs') ]);
+		var logsCopyBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button',
+			'style': 'display:none'
+		}, [ _('Copy') ]);
+		logsLoadBtn.addEventListener('click', function() {
+			return common.runAction({
+				button: logsLoadBtn,
+				result: logsResult,
+				busy: _('Loading...'),
+				failure: _('Could not read logs'),
+				run: function() {
+					return common.execChecked(helper, [ 'logs' ], _('Could not read logs'))
+						.then(function(res) {
+							var txt = ((res && res.stdout) || '').trim();
+							logsPre.textContent = txt || _('No recent IKEv2 log entries.');
+							logsPre.style.display = '';
+							logsCopyBtn.style.display = txt ? '' : 'none';
+							logsResult.clear();
+						});
+				}
+			});
+		});
+		logsCopyBtn.addEventListener('click', function() {
+			common.copyText(logsPre.textContent || '').then(function() {
+				logsResult.ok(_('Copied.'));
+			}).catch(function() {
+				logsResult.err(_('Could not copy logs.'));
+			});
+		});
+
 		// Everything that qualifies the connection profile without being part of
-		// setting it up: timers, MTU, and the generated swanctl config itself.
+		// setting it up: timers, MTU, failover, custom CA, and the generated swanctl config.
 		var connectionAdvanced = common.advancedPanel(E('div', {}, [
 			E('div', { 'class': 'ikev2-advanced-group' }, [
 				E('h4', {}, [ _('Advanced connectivity') ]),
 				E('div', { 'class': 'ikev2-form-grid' }, [
+					common.fieldLabel(_('Server CA certificate'),
+						_('Optional PEM CA certificate for private or self-signed IKEv2 gateways.')),
+					serverCaPicker,
+					common.fieldLabel(_('Backup servers'),
+						_('Space- or comma-separated fallback hosts used when auto-recovery rotates a stalled tunnel.')),
+					backupServers,
+					common.fieldLabel(_('Auto-recover stalled tunnel'),
+						_('Reconnects or rotates to backup servers after 3 consecutive health probe failures.')),
+					common.switchLabel(autoRecover),
 					common.fieldLabel(_('DPD interval'),
 						_('Dead peer detection in seconds.')),
 					dpd.node,
@@ -1848,9 +2247,25 @@ return view.extend({
 						]), connectionAdvanced.toggle),
 					E('aside', { 'aria-label': _('Live connection') }, [
 						common.section(_('Live connection'), '', E('div', { 'class': 'ikev2-tunnel-stats' }, [
-							gatewayCard.node, virtualCard.node, accumulatedTrafficCard.node,
+							gatewayCard.node, exitCard.node, virtualCard.node, accumulatedTrafficCard.node,
 							E('details', { 'class': 'ikev2-session-details' }, [
-								E('summary', {}, [ _('Current session traffic') ]), trafficCard.node
+								E('summary', {}, [ _('Current session traffic') ]),
+								trafficCard.node,
+								cipherDetail
+							]),
+							E('details', { 'class': 'ikev2-session-details' }, [
+								E('summary', {}, [ _('Self-test') ]),
+								E('div', { 'style': 'margin-top:10px' }, [
+									E('div', { 'class': 'ikev2-actions' }, [ selfTestBtn, selfTestResult.node ]),
+									selfTestOutput
+								])
+							]),
+							E('details', { 'class': 'ikev2-session-details' }, [
+								E('summary', {}, [ _('Logs') ]),
+								E('div', { 'style': 'margin-top:10px' }, [
+									E('div', { 'class': 'ikev2-actions' }, [ logsLoadBtn, logsCopyBtn, logsResult.node ]),
+									logsPre
+								])
 							])
 						]))
 					])
@@ -1869,7 +2284,7 @@ return view.extend({
 						E('div', { 'class': 'ikev2-actions bar' }, [
 							tunnelDnsResult.node, tunnelDnsApply
 						])
-					])),
+					]), tunnelDnsWarnPill),
 				dnsDisclosure(_('Router DNS upstream'),
 					_('Choose the default resolver for names outside tunnel DNS and destination segments.'),
 					E('div', {}, [

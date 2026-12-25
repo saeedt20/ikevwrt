@@ -37,6 +37,7 @@ rm -f /etc/swanctl/x509/ikev2.pem
 rm -f /etc/swanctl/private/ikev2.key
 rm -f /etc/swanctl/x509ca/ikev2-le-isrg-root-*.pem
 rm -f /etc/swanctl/x509ca/ikev2-server-chain-*.pem
+rm -f /etc/swanctl/x509ca/ikev2-custom-ca.pem
 
 for service in ikev2-health ikev2-xfrm ikev2-user-policy ikev2-dns-segments ikev2-domain-router; do
 	[ -x "/etc/init.d/$service" ] || continue
@@ -58,11 +59,11 @@ rm -f /tmp/ikev2-manager-dhcp.before-deps
 rm -rf /tmp/ikev2-manager-dns-packages
 rm -f /tmp/ikev2-domains-community.log /tmp/ikev2-domains-pbr-restart.log
 rm -f /tmp/ikev2-acme.log /tmp/ikev2-acme-*.in
-rm -f /tmp/ikev2-manager-dns-*.in /tmp/ikev2-dns-action-*.error
+rm -f /tmp/ikev2-manager-dns-*.in /tmp/ikev2-dns-action-*.error /tmp/ikev2-manager-backup-*.in
 rm -f /tmp/ikev2-domains-input-*.domains /tmp/ikev2-domains-input-*.cidrs
 rm -f /tmp/ikev2-domains-input-*.services /tmp/ikev2-domain-router.log
 rm -f /tmp/ikev2-auto-connect.log /tmp/ikev2-manager-deps-backup-*.tar.gz
-rm -f /var/run/ikev2-manager-user-*.in /var/run/ikev2-manager-client-*.in
+rm -f /var/run/ikev2-manager-user-*.in /var/run/ikev2-manager-client-*.in /var/run/ikev2-manager-tdns-*.in
 rm -f /var/run/ikev2-manager-server-*.in /var/run/ikev2-manager-profile-*.in
 rm -f /var/run/ikev2-vip4
 rm -f /var/run/ikev2-manager-action.status /var/run/ikev2-system-action.status

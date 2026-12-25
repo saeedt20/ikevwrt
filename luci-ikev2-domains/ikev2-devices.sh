@@ -346,17 +346,38 @@ cmd_remove_override() {
 	commit_and_restart "$backup" device
 }
 
-# Active local IPv4 neighbours, enriched with DHCP lease names. The WAN next
-# hop and unresolved entries are excluded; the UI retains a Custom option for
-# sleeping, static or routed clients that are not visible at this moment.
+# Active local IPv4 neighbours, enriched with DHCP lease names and static-lease
+# status (4th field: 1=static UCI host lease, 0=dynamic).
 cmd_clients() {
-	local tmp wan_device
+	local tmp static_file wan_device
 	tmp="$(mktemp)" || return 1
-	trap 'rm -f "$tmp"' EXIT INT TERM
+	static_file="$(mktemp)" || { rm -f "$tmp"; return 1; }
+	trap 'rm -f "$tmp" "$static_file"' EXIT INT TERM
 	wan_device="$(ip -4 route show default 2>/dev/null |
 		sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)"
 	ip -4 neigh show 2>/dev/null >"$tmp"
-	awk -v wan="$wan_device" '
+	uci -q show dhcp 2>/dev/null | awk -F= '
+		/^dhcp\.[^.]+\.ip=/ {
+			v = $2; gsub(/[\x27"]/, "", v)
+			split($1, p, "."); sec = p[2]; ip[sec] = v
+		}
+		/^dhcp\.[^.]+\.mac=/ {
+			v = tolower($2); gsub(/[\x27"]/, "", v)
+			split($1, p, "."); sec = p[2]; mac[sec] = v
+		}
+		END {
+			for (s in ip) if (ip[s] != "") print ip[s] "\t" mac[s]
+		}
+	' >"$static_file" 2>/dev/null || :
+	awk -v wan="$wan_device" -v sf="$static_file" '
+		BEGIN {
+			while ((getline line < sf) > 0) {
+				n = split(line, f, "\t")
+				if (f[1] != "") static_ip[f[1]] = 1
+				if (n >= 2 && f[2] != "") static_mac[tolower(f[2])] = 1
+			}
+			close(sf)
+		}
 		NR == FNR {
 			if (NF >= 4) { lease_mac[$3] = $2; lease_name[$3] = $4 }
 			next
@@ -372,10 +393,33 @@ cmd_clients() {
 			name = lease_name[ip]
 			if (name == "*" || name == "-") name = ""
 			if (mac == "") mac = lease_mac[ip]
-			printf "%s\t%s\t%s\n", ip, name, mac
+			is_static = (static_ip[ip] || (mac != "" && static_mac[tolower(mac)])) ? 1 : 0
+			printf "%s\t%s\t%s\t%d\n", ip, name, mac, is_static
 		}' "$DHCP_LEASES" "$tmp" 2>/dev/null | sort -t . -k1,1n -k2,2n -k3,3n -k4,4n
-	rm -f "$tmp"
+	rm -f "$tmp" "$static_file"
 	trap - EXIT INT TERM
+}
+
+cmd_pin_lease() {
+	local addr="${1:-}" mac="${2:-}" name="${3:-}" section safe_ip
+	case "$addr" in */*) printf 'single IPv4 address required\n' >&2; exit 1 ;; esac
+	valid_addr "$addr" || { printf 'valid IPv4 address required\n' >&2; exit 1; }
+	printf '%s' "$mac" | grep -Eq '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' || {
+		printf 'valid MAC address required\n' >&2
+		exit 1
+	}
+	mac="$(printf '%s' "$mac" | tr 'A-Z' 'a-z')"
+	if [ -n "$name" ]; then
+		printf '%s' "$name" | grep -Eq '^[A-Za-z0-9._-]{1,63}$' || name=''
+	fi
+	safe_ip="$(printf '%s' "$addr" | tr '.' '_')"
+	section="ikev2_host_$safe_ip"
+	uci set "dhcp.$section=host" || return 1
+	uci set "dhcp.$section.ip=$addr" || return 1
+	uci set "dhcp.$section.mac=$mac" || return 1
+	[ -z "$name" ] || uci set "dhcp.$section.name=$name" || return 1
+	uci commit dhcp || return 1
+	[ ! -x /etc/init.d/dnsmasq ] || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
 }
 
 # List logical OpenWrt networks that have an IPv4 subnet, as name=CIDR lines.
@@ -416,6 +460,7 @@ cmd_zones() {
 case "${1:-}" in
     dump)             cmd_dump ;;
 	clients)          cmd_clients ;;
+	pin-lease)        cmd_pin_lease "${2:-}" "${3:-}" "${4:-}" ;;
     networks)         cmd_networks ;;
 	zones)            cmd_zones ;;
     add-subnet)       cmd_add_subnet "${2:-}" ;;
@@ -428,6 +473,6 @@ case "${1:-}" in
 	set-included)     cmd_set_included "${2:-}" ;;
 	clear-policy)     cmd_clear_policy "${2:-}" ;;
     *)
-		printf 'usage: %s {dump|clients|networks|zones|add-subnet <addr>|remove-subnet <addr>|add-override <addr> <mode>|remove-override <addr>|set-flag <addr> <dns_passthrough|dpi_passthrough> <0|1>|set-unmanaged <addr>|set-exclusions <addr> <pbr> <dns> <zapret>|set-included <addr>|clear-policy <addr>}\n' "$0" >&2
+		printf 'usage: %s {dump|clients|pin-lease <addr> <mac> [name]|networks|zones|add-subnet <addr>|remove-subnet <addr>|add-override <addr> <mode>|remove-override <addr>|set-flag <addr> <dns_passthrough|dpi_passthrough> <0|1>|set-unmanaged <addr>|set-exclusions <addr> <pbr> <dns> <zapret>|set-included <addr>|clear-policy <addr>}\n' "$0" >&2
         exit 1 ;;
 esac

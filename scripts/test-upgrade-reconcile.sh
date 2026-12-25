@@ -80,7 +80,7 @@ run_reconcile() {
 write_firewall
 run_reconcile
 [ "$(wc -l <"$TEST_DOMAIN_ROUTER_LOG" | tr -d ' ')" = 1 ]
-grep -Fxq 'globals.runtime_schema=5' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=6' "$tmp/uci/ikev2-manager"
 if grep -Eq '^ikev2pbr_(dns|dot)_' "$tmp/uci/firewall"; then
 	printf '%s\n' 'obsolete DNS/DoT firewall sections survived upgrade reconcile' >&2
 	exit 1
@@ -93,6 +93,16 @@ grep -Fxq 'unrelated.name=keep' "$tmp/uci/firewall"
 : >"$TEST_DOMAIN_ROUTER_LOG"
 run_reconcile
 [ ! -s "$TEST_DOMAIN_ROUTER_LOG" ]
+
+# FakeIP + Iran direct must pass IKEV2_IRAN_SKIP_DOMAIN_REFRESH=1 so sing-box
+# refreshes only once during upgrade reconciliation.
+force_reconcile
+printf '%s\n' domains.iran_direct=1 >>"$tmp/uci/ikev2-manager"
+: >"$TEST_DOMAIN_ROUTER_LOG"
+run_reconcile
+[ "$(grep -cx 'refresh' "$TEST_DOMAIN_ROUTER_LOG")" = 1 ]
+[ "$(grep -cx 'iran' "$TEST_DOMAIN_ROUTER_LOG")" = 1 ]
+sed -i.bak '/^domains\.iran_direct=1$/d' "$tmp/uci/ikev2-manager"
 
 # A replacement runtime failure must leave the old UCI state intact. This is
 # the no-outage guarantee: retirement happens only after the atomic nft load.
@@ -128,6 +138,6 @@ fi
 ! grep -q '^globals.runtime_schema=' "$tmp/uci/ikev2-manager"
 run_reconcile
 [ "$(tail -1 "$TEST_DOMAIN_ROUTER_LOG")" = iran ]
-grep -Fxq 'globals.runtime_schema=5' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=6' "$tmp/uci/ikev2-manager"
 
 printf '%s\n' 'upgrade reconcile tests OK'

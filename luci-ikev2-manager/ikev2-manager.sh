@@ -51,6 +51,7 @@ input_file_for() {
 	[ "${#token}" -ge 8 ] && [ "${#token}" -le 64 ] || die 'Invalid input token'
 	case "$kind" in
 		client) printf '/var/run/ikev2-manager-client-%s.in\n' "$token" ;;
+		tdns) printf '/var/run/ikev2-manager-tdns-%s.in\n' "$token" ;;
 		material) printf '%s/ikev2-manager-material-%s.in\n' "$material_input_dir" "$token" ;;
 		profile) printf '/var/run/ikev2-manager-profile-%s.in\n' "$token" ;;
 		*) die 'Invalid input kind' ;;
@@ -74,6 +75,17 @@ swanctl_quiet() {
 	rm -f "$err"
 	[ -n "$filtered" ] && printf '%s\n' "$filtered" >&2
 	return "$code"
+}
+
+valid_tunnel_dns_preset() {
+	case "$1|$2|$3" in
+		'cloudflare|https://cloudflare-dns.com/dns-query|1.1.1.1:53 1.0.0.1:53' | \
+		'google|https://dns.google/dns-query|8.8.8.8:53 8.8.4.4:53' | \
+		'quad9|https://dns.quad9.net/dns-query|9.9.9.9:53 149.112.112.112:53' | \
+		'opendns|https://doh.opendns.com/dns-query|208.67.222.222:53 208.67.220.220:53')
+			return 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 consume_client_input() {
@@ -102,27 +114,30 @@ consume_client_input() {
 	auth_method="$(sed -n '13p' "$client_input_file")"
 	client_cert="$(sed -n '14p' "$client_input_file")"
 	client_key="$(sed -n '15p' "$client_input_file")"
-	extra="$(sed -n '16,$p' "$client_input_file" | sed '/^[[:space:]]*$/d')"
+	server_ca="$(sed -n '16p' "$client_input_file")"
+	backup_servers="$(sed -n '17p' "$client_input_file")"
+	auto_recover="$(sed -n '18p' "$client_input_file")"
+	extra="$(sed -n '19,$p' "$client_input_file" | sed '/^[[:space:]]*$/d')"
 	[ -n "$reconnect_cooldown" ] || reconnect_cooldown=15
-	case "${tunnel_dns_provider}|${tunnel_dns_upstream}|${tunnel_dns_bootstrap}" in
-		'cloudflare|https://cloudflare-dns.com/dns-query|1.1.1.1:53 1.0.0.1:53' | \
-		'google|https://dns.google/dns-query|8.8.8.8:53 8.8.4.4:53' | \
-		'quad9|https://dns.quad9.net/dns-query|9.9.9.9:53 149.112.112.112:53' | \
-		'opendns|https://doh.opendns.com/dns-query|208.67.222.222:53 208.67.220.220:53') ;;
-		*) die 'Tunnel DNS must use a supported DoH provider preset (Cloudflare, Google, Quad9, or OpenDNS)' ;;
-	esac
+	valid_tunnel_dns_preset "$tunnel_dns_provider" "$tunnel_dns_upstream" "$tunnel_dns_bootstrap" ||
+		die 'Tunnel DNS must use a supported DoH provider preset (Cloudflare, Google, Quad9, or OpenDNS)'
 	[ -n "$auth_method" ] || auth_method=eap-mschapv2
+	[ -n "$auto_recover" ] || auto_recover="$(getv_default client auto_recover 0)"
 	rm -f "$client_input_file"
 	[ -z "$extra" ] || die 'Client input contains unexpected fields'
 
 	[ "$mode" = set ] || [ "$mode" = save ] || die 'Invalid client action'
 	[ "$enabled" = 0 ] || [ "$enabled" = 1 ] || die 'Invalid enabled value'
+	[ "$auto_recover" = 0 ] || [ "$auto_recover" = 1 ] || die 'Invalid auto-recover value'
 	[ -z "$remote_address" ] || valid_host_list "$remote_address" ||
 		die 'Invalid remote address list'
 	[ -z "$remote_id" ] || valid_host "$remote_id" || die 'Invalid remote identity'
 	[ -z "$username" ] || valid_user "$username" || die 'Invalid username'
 	[ -z "$password" ] || valid_password "$password" ||
 		die 'Password must be at most 256 characters without control characters'
+	valid_path_or_empty "$server_ca" || die 'Invalid server CA certificate path'
+	[ -z "$backup_servers" ] || valid_host_list "$backup_servers" ||
+		die 'Invalid backup server list'
 	case "$auth_method" in
 		eap-mschapv2 | pubkey | eap-tls) ;;
 		*) die 'Authentication method must be eap-mschapv2, pubkey, or eap-tls' ;;
@@ -135,13 +150,20 @@ consume_client_input() {
 		fi
 		valid_host_list "$remote_address" || die 'Invalid remote address list'
 		valid_host "$remote_id" || die 'Invalid remote identity'
-		valid_user "$username" || die 'Invalid username'
 		case "$auth_method" in
 			eap-mschapv2)
+				valid_user "$username" || die 'Invalid username'
 				[ -s "$client_secret_db" ] || [ -n "$password" ] ||
 					die 'EAP password is required when enabling the client'
 				;;
-			pubkey | eap-tls)
+			eap-tls)
+				valid_user "$username" || die 'Invalid username'
+				[ -n "$client_cert" ] ||
+					die 'Client certificate path is required for certificate-based authentication'
+				[ -n "$client_key" ] ||
+					die 'Client private key path is required for certificate-based authentication'
+				;;
+			pubkey)
 				[ -n "$client_cert" ] ||
 					die 'Client certificate path is required for certificate-based authentication'
 				[ -n "$client_key" ] ||
@@ -170,7 +192,8 @@ consume_client_input() {
 	   ! snapshot_path "$outbound_conf" "$client_state" profile ||
 	   ! snapshot_path "$outbound_secret" "$client_state" rendered_secret ||
 	   ! snapshot_path "$root/etc/swanctl/x509/ikev2-client.pem" "$client_state" certificate ||
-	   ! snapshot_path "$root/etc/swanctl/private/ikev2-client.key" "$client_state" private_key; then
+	   ! snapshot_path "$root/etc/swanctl/private/ikev2-client.key" "$client_state" private_key ||
+	   ! snapshot_path "$root/etc/swanctl/x509ca/ikev2-custom-ca.pem" "$client_state" server_ca; then
 		rm -rf "$client_state"
 		pid_lock_release "$config_lock_dir"
 		die 'Unable to back up current client configuration'
@@ -190,12 +213,7 @@ consume_client_input() {
 	pid_lock_release "$config_lock_dir"
 	trap - INT TERM HUP
 
-	if [ "$mode" = save ]; then
-		if [ -x /usr/libexec/ikev2-domain-router ] && ip link show ipsec-out >/dev/null 2>&1; then
-			/usr/libexec/ikev2-domain-router tunnel-dns-check >/dev/null 2>&1 || :
-		fi
-		return 0
-	fi
+	[ "$mode" = set ] || return 0
 	if [ "$(getv globals configured)" = 1 ]; then
 		if [ "$enabled" = 1 ]; then
 			start_action client-connect
@@ -408,6 +426,7 @@ restore_client_state() {
 	restore_path "$outbound_secret" "$directory" rendered_secret || restored=0
 	restore_path "$root/etc/swanctl/x509/ikev2-client.pem" "$directory" certificate || restored=0
 	restore_path "$root/etc/swanctl/private/ikev2-client.key" "$directory" private_key || restored=0
+	restore_path "$root/etc/swanctl/x509ca/ikev2-custom-ca.pem" "$directory" server_ca || restored=0
 	[ "$restored" -eq 1 ]
 }
 
@@ -419,6 +438,9 @@ commit_client_settings() {
 	uci set "$uci_config.client.username=$username" || return 1
 	uci set "$uci_config.client.client_cert=$client_cert" || return 1
 	uci set "$uci_config.client.client_key=$client_key" || return 1
+	uci set "$uci_config.client.server_ca=$server_ca" || return 1
+	uci set "$uci_config.client.backup_servers=$(normalize_host_list "$backup_servers")" || return 1
+	uci set "$uci_config.client.auto_recover=$auto_recover" || return 1
 	uci set "$uci_config.client.dpd=$dpd" || return 1
 	uci set "$uci_config.client.mtu=$mtu" || return 1
 	uci set "$uci_config.client.reconnect_cooldown=$reconnect_cooldown" || return 1
@@ -436,9 +458,12 @@ commit_client_settings() {
 			;;
 		pubkey | eap-tls)
 			# Certificate-based auth: install cert and key for strongSwan
-			install_client_certificate "$client_cert" "$client_key" || return 1
+			if [ "$enabled" = 1 ] || [ -n "$client_cert" ] || [ -n "$client_key" ]; then
+				install_client_certificate "$client_cert" "$client_key" || return 1
+			fi
 			;;
 	esac
+	sync_client_ca || return 1
 	render_client || return 1
 	render_client_secret
 }
@@ -480,7 +505,7 @@ init_uci() {
 	done
 	for assignment in 'globals.configured=0' 'client.enabled=0' 'client.dpd=30' \
 		'client.mtu=1400' 'client.reconnect_cooldown=15' 'client.custom_config=0' \
-		'domains.iran_direct=1'; do
+		'client.auto_recover=0' 'domains.iran_direct=1' 'domains.routing_mode=split'; do
 		uci -q get "$uci_config.${assignment%%=*}" >/dev/null 2>&1 || uci set "$uci_config.$assignment"
 	done
 	uci set "$uci_config.client.tunnel_dns_provider=cloudflare"
@@ -510,6 +535,8 @@ getv() {
 sync_client_ca() {
 	src="$root/usr/share/ikev2-manager/ca"
 	dir="$root/etc/swanctl/x509ca"
+	custom_dst="$dir/ikev2-custom-ca.pem"
+	custom_src="$(getv_default client server_ca '')"
 	mkdir -p "$dir" || return 1
 	for pem in "$src"/isrg-root-*.pem; do
 		[ -s "$pem" ] || continue
@@ -517,6 +544,20 @@ sync_client_ca() {
 		chmod 644 "$dir/ikev2-le-${pem##*/}.new" || return 1
 		mv "$dir/ikev2-le-${pem##*/}.new" "$dir/ikev2-le-${pem##*/}" || return 1
 	done
+	if [ -n "$custom_src" ]; then
+		[ -f "$custom_src" ] || {
+			printf '%s\n' "Server CA certificate file not found: $custom_src" >&2
+			return 1
+		}
+		openssl x509 -in "$custom_src" -noout >/dev/null 2>&1 || {
+			printf '%s\n' 'Server CA file is not a valid PEM X.509 certificate' >&2
+			return 1
+		}
+		cp "$custom_src" "${custom_dst}.new" || return 1
+		atomic_install "${custom_dst}.new" "$custom_dst" 644
+	else
+		rm -f "$custom_dst"
+	fi
 }
 
 import_client_material() {
@@ -524,6 +565,7 @@ import_client_material() {
 	case "$kind" in
 		cert) destination="$root/etc/ikev2-manager/client-imported-cert.pem" ;;
 		key) destination="$root/etc/ikev2-manager/client-imported-key.pem" ;;
+		ca) destination="$root/etc/ikev2-manager/client-imported-ca.pem" ;;
 		*) die 'Invalid client material type' ;;
 	esac
 	source="$(input_file_for material "$token")"
@@ -534,7 +576,7 @@ import_client_material() {
 		rm -f "$source"
 		die 'Uploaded PEM must be between 1 and 65536 bytes'
 	fi
-	if [ "$kind" = cert ]; then
+	if [ "$kind" = cert ] || [ "$kind" = ca ]; then
 		if ! openssl x509 -in "$source" -noout >/dev/null 2>&1; then
 			rm -f "$source"
 			die 'Uploaded file is not a valid PEM X.509 certificate'
@@ -646,14 +688,24 @@ render_client() {
 				printf '%s\n' 'Client private key path is required for pubkey authentication' >&2
 				return 1
 			}
-			local_auth="$(cat <<-LOCALAUTH
+			if [ -n "$username" ]; then
+				local_auth="$(cat <<-LOCALAUTH
 		local {
 			auth = pubkey
 			certs = $client_cert
 			id = $username
 		}
-			LOCALAUTH
-			)"
+				LOCALAUTH
+				)"
+			else
+				local_auth="$(cat <<-LOCALAUTH
+		local {
+			auth = pubkey
+			certs = $client_cert
+		}
+				LOCALAUTH
+				)"
+			fi
 			;;
 		eap-tls)
 			[ -n "$client_cert" ] || {
@@ -908,6 +960,30 @@ package_installed() {
 	fi
 }
 
+read_health_status() {
+	local health_file="$root/var/run/ikev2-health.status" line token old_glob=0
+	health_state='unknown'
+	health_probe_failures='0'
+	health_exit_ip=''
+	health_exit_loc=''
+	[ -r "$health_file" ] || return 0
+	case $- in *f*) old_glob=1 ;; esac
+	set -f
+	while IFS= read -r line || [ -n "$line" ]; do
+		for token in $line; do
+			case "$token" in
+				state=*) health_state="${token#state=}" ;;
+				probe_failures=*|failures=*) health_probe_failures="${token#*=}" ;;
+				exit_ip=*) health_exit_ip="${token#exit_ip=}" ;;
+				exit_loc=*) health_exit_loc="${token#exit_loc=}" ;;
+			esac
+		done
+	done <"$health_file"
+	[ "$old_glob" = 1 ] || set +f
+	[ -n "$health_state" ] || health_state='unknown'
+	case "$health_probe_failures" in '' | *[!0-9]*) health_probe_failures=0 ;; esac
+}
+
 widget_status_live() {
 	count_lines() {
 		[ -r "$1" ] &&
@@ -949,9 +1025,14 @@ widget_status_live() {
 	device_excluded_bytes="$(printf '%s\n' "$device_stats" |
 		awk '$2 == "kind=exclude" { split($4, a, "="); n += a[2] } END { print n + 0 }')"
 
-	printf 'health=%s\n' \
-		"$(sed -n 's/^state=\([^ ]*\).*/\1/p' "$root/var/run/ikev2-health.status" 2>/dev/null || echo unknown)"
+	read_health_status
+
+	printf 'health=%s\n' "$health_state"
+	printf 'exit_ip=%s\n' "$health_exit_ip"
+	printf 'exit_loc=%s\n' "$health_exit_loc"
 	printf 'configured=%s\n' "$configured"
+	printf 'routing_paused=%s\n' "$(getv_default domains paused 0)"
+	printf 'routing_mode=%s\n' "$(getv_default domains routing_mode split)"
 	printf 'pbr=%s\n' \
 		"$([ -x "$root/etc/init.d/pbr" ] &&
 			"$root/etc/init.d/pbr" running && echo running || echo stopped)"
@@ -1028,7 +1109,8 @@ overview() {
 	configured="$(getv globals configured)"
 	[ -n "$configured" ] || configured=0
 	[ "$configured" = 1 ] && runtime_mode=managed || runtime_mode=unconfigured
-	printf 'health=%s\n' "$(sed -n 's/^state=\([^ ]*\).*/\1/p' /var/run/ikev2-health.status 2>/dev/null || echo unknown)"
+	read_health_status
+	printf 'health=%s\n' "$health_state"
 	printf 'pbr=%s\n' "$("$root/etc/init.d/pbr" running && echo running || echo stopped)"
 	printf 'configured=%s\n' "$configured"
 	printf 'runtime_mode=%s\n' "$runtime_mode"
@@ -1301,6 +1383,458 @@ apply_action() {
 	return 0
 }
 
+domain_router_helper="${IKEV2_DOMAIN_ROUTER_HELPER:-$root/usr/libexec/ikev2-domain-router}"
+
+tunnel_dns_start() {
+	local input provider upstream bootstrap extra bytes
+	input="${IKEV2_TDNS_INPUT:-}"
+	[ -n "$input" ] || input="$(input_file_for tdns "${1:-}")"
+	[ -f "$input" ] && [ ! -L "$input" ] || die 'Tunnel DNS input is missing'
+	bytes="$(wc -c <"$input" | tr -d ' ')"
+	case "$bytes" in '' | *[!0-9]*) rm -f "$input"; die 'Invalid tunnel DNS input size' ;; esac
+	[ "$bytes" -le 4096 ] || { rm -f "$input"; die 'Tunnel DNS input is too large'; }
+	chmod 600 "$input" || { rm -f "$input"; die 'Unable to protect tunnel DNS input'; }
+	provider="$(sed -n '1p' "$input")"
+	upstream="$(sed -n '2p' "$input")"
+	bootstrap="$(sed -n '3p' "$input")"
+	extra="$(sed -n '4,$p' "$input" | sed '/^[[:space:]]*$/d')"
+	rm -f "$input"
+	[ -z "$extra" ] || die 'Tunnel DNS input contains unexpected fields'
+	valid_tunnel_dns_preset "$provider" "$upstream" "$bootstrap" ||
+		die 'Tunnel DNS must use a supported DoH provider preset (Cloudflare, Google, Quad9, or OpenDNS)'
+	valid_name "$provider" || die 'Invalid tunnel DNS provider'
+	valid_tunnel_dns_list "$upstream" || die 'Invalid tunnel DNS upstream'
+	valid_bootstrap_list "$bootstrap" || die 'Invalid tunnel DNS bootstrap'
+	start_action tunnel-dns "$provider" "$upstream" "$bootstrap"
+}
+
+tunnel_dns_apply() {
+	local provider="$1" upstream="$2" bootstrap="$3"
+	local old_provider old_upstream old_bootstrap old_state=''
+	pid_lock_acquire "$config_lock_dir" || return 1
+	old_provider="$(getv_default client tunnel_dns_provider cloudflare)"
+	old_upstream="$(getv_default client tunnel_dns_upstream 'https://cloudflare-dns.com/dns-query')"
+	old_bootstrap="$(getv_default client tunnel_dns_bootstrap '1.1.1.1:53 1.0.0.1:53')"
+	[ ! -r "$tunnel_dns_state" ] || old_state="$(cat "$tunnel_dns_state" 2>/dev/null || true)"
+	if ! {
+		uci set "$uci_config.client.tunnel_dns_provider=$provider" &&
+		uci set "$uci_config.client.tunnel_dns_upstream=$upstream" &&
+		uci set "$uci_config.client.tunnel_dns_bootstrap=$bootstrap" &&
+		uci commit "$uci_config"
+	}; then
+		uci -q revert "$uci_config" >/dev/null 2>&1 || :
+		pid_lock_release "$config_lock_dir"
+		return 1
+	fi
+	pid_lock_release "$config_lock_dir"
+
+	if [ "$(getv_default domains engine nftset)" = fakeip ] &&
+	   [ "$(getv_default client enabled 0)" = 1 ] &&
+	   { [ -z "$root" ] && has_outbound_sa || [ "${IKEV2_TEST_TUNNEL_DNS_CHECK:-0}" = 1 ]; }; then
+		if ! "$domain_router_helper" tunnel-dns-check; then
+			if pid_lock_acquire "$config_lock_dir"; then
+				uci set "$uci_config.client.tunnel_dns_provider=$old_provider" || :
+				uci set "$uci_config.client.tunnel_dns_upstream=$old_upstream" || :
+				uci set "$uci_config.client.tunnel_dns_bootstrap=$old_bootstrap" || :
+				uci commit "$uci_config" || :
+				pid_lock_release "$config_lock_dir"
+			fi
+			if [ -n "$old_state" ]; then
+				printf '%s\n' "$old_state" >"${tunnel_dns_state}.restore.$$" 2>/dev/null &&
+					mv "${tunnel_dns_state}.restore.$$" "$tunnel_dns_state" 2>/dev/null ||
+					rm -f "${tunnel_dns_state}.restore.$$"
+			fi
+			"$domain_router_helper" tunnel-dns-check >/dev/null 2>&1 || :
+			return 2
+		fi
+		return 0
+	fi
+	return 3
+}
+
+auto_recover_action() {
+	[ -z "$root" ] || [ "${IKEV2_TEST_AUTO_RECOVER:-0}" = 1 ] || return 0
+	[ "$(getv globals configured)" = 1 ] || return 0
+	[ "$(getv client enabled)" = 1 ] || return 0
+	[ "$(getv_default client auto_recover 0)" = 1 ] || return 0
+	! action_lock_busy || return 0
+
+	if ! mkdir "$auto_connect_lock" 2>/dev/null; then
+		lock_pid="$(cat "$auto_connect_lock/pid" 2>/dev/null || true)"
+		if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
+			return 0
+		fi
+		rm -f "$auto_connect_lock/pid"
+		rmdir "$auto_connect_lock" 2>/dev/null || return 0
+		mkdir "$auto_connect_lock" 2>/dev/null || return 0
+	fi
+	printf '%s\n' "$$" >"$auto_connect_lock/pid"
+	trap 'rm -f "$auto_connect_lock/pid"; rmdir "$auto_connect_lock" 2>/dev/null || true' EXIT INT TERM
+
+	! action_lock_busy || return 0
+	backups="$(normalize_host_list "$(getv client backup_servers)")"
+	if [ -n "$backups" ]; then
+		old_remote="$(normalize_host_list "$(getv client remote_address)")"
+		old_remote_id="$(getv client remote_id)"
+		set -- $backups
+		next_server="$1"
+		shift || true
+		rotated="$*"
+		[ -z "$old_remote" ] || rotated="${rotated:+$rotated }$old_remote"
+		rotated="$(normalize_host_list "$rotated")"
+		if pid_lock_acquire "$config_lock_dir"; then
+			uci set "$uci_config.client.remote_address=$next_server" || :
+			if [ -n "$old_remote" ] && [ "$old_remote_id" = "$old_remote" ]; then
+				uci set "$uci_config.client.remote_id=$next_server" || :
+			fi
+			uci set "$uci_config.client.backup_servers=$rotated" || :
+			uci commit "$uci_config" || :
+			render_client || :
+			pid_lock_release "$config_lock_dir"
+		fi
+		logger -t ikev2-health \
+			"auto-recover: rotating server from ${old_remote:-unset} to $next_server" 2>/dev/null || :
+		if [ -z "$root" ]; then
+			swanctl_quiet --load-conns >/dev/null || return 1
+			connect_action
+		fi
+		return 0
+	fi
+	logger -t ikev2-health 'auto-recover: reconnecting stalled outbound tunnel' 2>/dev/null || :
+	[ -n "$root" ] || connect_action
+}
+
+client_favorites_action() {
+	local raw="${1:-}" hosts=''
+	if [ -n "$raw" ] && [ "$raw" != none ]; then
+		hosts="$(normalize_host_list "$raw")"
+		valid_host_list "$hosts" || die 'Invalid favorite server list'
+	fi
+	pid_lock_acquire "$config_lock_dir" ||
+		die 'Another configuration change is already in progress'
+	if ! {
+		uci set "$uci_config.client.favorite_servers=$hosts" &&
+		uci commit "$uci_config"
+	}; then
+		uci -q revert "$uci_config" >/dev/null 2>&1 || :
+		pid_lock_release "$config_lock_dir"
+		die 'Unable to save favorite servers'
+	fi
+	pid_lock_release "$config_lock_dir"
+	printf 'favorite_servers=%s\n' "$hosts"
+}
+
+probe_servers_action() {
+	local raw="${1:-}" hosts count=0 dir idx=0 host ip out rtt
+	hosts="$(normalize_host_list "$raw")"
+	[ -n "$hosts" ] || die 'Expected one or more server hosts'
+	for host in $hosts; do
+		count=$((count + 1))
+		[ "$count" -le 10 ] || die 'At most 10 servers may be probed at once'
+		valid_host "$host" || die "Invalid server host: $host"
+	done
+	dir="$(mktemp -d)" || die 'Unable to create probe workspace'
+	trap 'rm -rf "$dir"' EXIT INT TERM HUP
+	for host in $hosts; do
+		idx=$((idx + 1))
+		(
+			ip=''
+			rtt=''
+			if valid_ipv4 "$host"; then
+				ip="$host"
+			elif command -v resolveip >/dev/null 2>&1; then
+				ip="$(resolveip -4 -t 2 "$host" 2>/dev/null | head -n1 || true)"
+			fi
+			if [ -n "$ip" ] && valid_ipv4 "$ip"; then
+				out="$(ping -c 1 -W 1 "$ip" 2>/dev/null || true)"
+				rtt="$(printf '%s\n' "$out" | awk '
+					match($0, /time=[0-9.]+/) {
+						v = substr($0, RSTART + 5, RLENGTH - 5) + 0
+						printf "%d", int(v + 0.5)
+						exit
+					}')"
+			fi
+			if [ -n "$rtt" ]; then
+				printf 'host=%s\tok=1\trtt=%s\tip=%s\n' "$host" "$rtt" "$ip" >"$dir/$idx"
+			else
+				printf 'host=%s\tok=0\trtt=\tip=%s\n' "$host" "$ip" >"$dir/$idx"
+			fi
+		) &
+	done
+	wait || true
+	idx=1
+	while [ "$idx" -le "$count" ]; do
+		[ -r "$dir/$idx" ] && cat "$dir/$idx"
+		idx=$((idx + 1))
+	done
+	rm -rf "$dir"
+	trap - EXIT INT TERM HUP
+}
+
+self_test_action() {
+	local sa='down' health exit_ip exit_loc exit_rtt='' probe_failures
+	local tdns_provider tdns_upstream tdns_bootstrap tdns_active tdns_failures tdns_probe='skipped'
+	local failclosed='missing' iran_direct iran_domains=0 iran_cidrs=0
+	local routing_mode routing_paused domain_status='' field value
+	local trace_out='' doh_url doh_auth doh_host doh_port boot_entry boot_ip
+
+	if [ -z "$root" ] && has_outbound_sa; then
+		sa='up'
+	fi
+	read_health_status
+	health="$health_state"
+	probe_failures="$health_probe_failures"
+	exit_ip="$health_exit_ip"
+	exit_loc="$health_exit_loc"
+
+	tdns_provider="$(getv_default client tunnel_dns_provider cloudflare)"
+	tdns_upstream="$(getv_default client tunnel_dns_upstream 'https://cloudflare-dns.com/dns-query')"
+	tdns_bootstrap="$(getv_default client tunnel_dns_bootstrap '1.1.1.1:53 1.0.0.1:53')"
+	tdns_active="$(sed -n 's/^selected=//p' "$tunnel_dns_state" 2>/dev/null | tail -n1)"
+	[ -n "$tdns_active" ] || { set -- $tdns_upstream; tdns_active="${1:-}"; }
+	tdns_failures="$(sed -n 's/^failures=//p' "$tunnel_dns_state" 2>/dev/null | tail -n1)"
+	[ -n "$tdns_failures" ] || tdns_failures=0
+
+	if [ "$sa" = up ] && command -v curl >/dev/null 2>&1; then
+		trace_out="$(curl -4 --interface ipsec-out -fsS --connect-timeout 3 --max-time 5 \
+			-w '\nrtt_s=%{time_total}\n' 'https://1.1.1.1/cdn-cgi/trace' 2>/dev/null || true)"
+		if [ -n "$trace_out" ]; then
+			live_ip="$(printf '%s\n' "$trace_out" | sed -n 's/^ip=//p' | head -n1)"
+			live_loc="$(printf '%s\n' "$trace_out" | sed -n 's/^loc=//p' | head -n1)"
+			live_rtt="$(printf '%s\n' "$trace_out" | awk -F= '/^rtt_s=/ { printf "%d", int(($2 + 0) * 1000 + 0.5); exit }')"
+			[ -z "$live_ip" ] || exit_ip="$live_ip"
+			[ -z "$live_loc" ] || exit_loc="$live_loc"
+			[ -z "$live_rtt" ] || exit_rtt="$live_rtt"
+		fi
+		set -- $tdns_active
+		doh_url="${1:-}"
+		set -- $tdns_bootstrap
+		boot_entry="${1:-}"
+		boot_ip="${boot_entry%%:*}"
+		case "$doh_url" in
+			https://*/*)
+				doh_auth="${doh_url#https://}"
+				doh_auth="${doh_auth%%/*}"
+				doh_host="${doh_auth%%:*}"
+				doh_port="${doh_auth#*:}"
+				[ "$doh_port" != "$doh_auth" ] || doh_port=443
+				if valid_ipv4 "$boot_ip" && valid_dns_name "$doh_host"; then
+					if curl -4 --interface ipsec-out \
+						--resolve "$doh_host:$doh_port:$boot_ip" \
+						-H 'accept: application/dns-message' \
+						-fsS --connect-timeout 3 --max-time 4 -o /dev/null \
+						"${doh_url}?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB" 2>/dev/null; then
+						tdns_probe='ok'
+					else
+						tdns_probe='fail'
+					fi
+				fi
+				;;
+		esac
+	fi
+
+	if ip -4 route show table pbr_ikev2out 2>/dev/null | grep -Eq '^unreachable default( |$)'; then
+		failclosed='active'
+	fi
+	iran_direct="$(getv_default domains iran_direct 0)"
+	[ ! -r "$root/etc/ikev2-manager/iran-domains.txt" ] ||
+		iran_domains="$(awk 'NF && $1 !~ /^#/ { n++ } END { print n + 0 }' "$root/etc/ikev2-manager/iran-domains.txt")"
+	[ ! -r "$root/etc/ikev2-manager/iran-cidrs.txt" ] ||
+		iran_cidrs="$(awk 'NF && $1 !~ /^#/ { n++ } END { print n + 0 }' "$root/etc/ikev2-manager/iran-cidrs.txt")"
+	routing_mode="$(getv_default domains routing_mode split)"
+	routing_paused="$(getv_default domains paused 0)"
+	if [ -x "$domain_router_helper" ]; then
+		domain_status="$("$domain_router_helper" status 2>/dev/null || true)"
+	fi
+
+	printf 'tunnel_sa=%s\n' "$sa"
+	printf 'health=%s\n' "$health"
+	printf 'probe_failures=%s\n' "$probe_failures"
+	printf 'exit_ip=%s\n' "$exit_ip"
+	printf 'exit_loc=%s\n' "$exit_loc"
+	printf 'exit_rtt=%s\n' "$exit_rtt"
+	printf 'tunnel_dns_provider=%s\n' "$tdns_provider"
+	printf 'tunnel_dns_active=%s\n' "$tdns_active"
+	printf 'tunnel_dns_failures=%s\n' "$tdns_failures"
+	printf 'tunnel_dns_probe=%s\n' "$tdns_probe"
+	printf 'failclosed=%s\n' "$failclosed"
+	printf 'iran_direct=%s\n' "$iran_direct"
+	printf 'iran_domains=%s\n' "$iran_domains"
+	printf 'iran_cidrs=%s\n' "$iran_cidrs"
+	printf 'routing_mode=%s\n' "$routing_mode"
+	printf 'routing_paused=%s\n' "$routing_paused"
+	for field in engine service healthy state; do
+		if [ "$field" = engine ]; then
+			value="$(getv_default domains engine nftset)"
+		else
+			value="$(printf '%s\n' "$domain_status" | sed -n "s/^$field=//p" | tail -n1)"
+		fi
+		printf 'domain_%s=%s\n' "$field" "$value"
+	done
+}
+
+match_ipv4_list() {
+	local ip="$1"
+	shift
+	awk -v target="$ip" '
+		function ip2num(s,    a) {
+			if (split(s, a, ".") != 4) return -1
+			return (((a[1] * 256) + a[2]) * 256 + a[3]) * 256 + a[4]
+		}
+		function in_cidr(ipn, entry,    p, net, bits, span) {
+			if (index(entry, "/") > 0) {
+				split(entry, p, "/")
+				net = ip2num(p[1])
+				bits = p[2] + 0
+			} else {
+				net = ip2num(entry)
+				bits = 32
+			}
+			if (net < 0 || bits < 0 || bits > 32) return 0
+			if (bits == 0) return 1
+			span = 2 ^ (32 - bits)
+			return int(ipn / span) == int(net / span)
+		}
+		BEGIN { target_num = ip2num(target) }
+		/^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+		{
+			entry = $1
+			if (index(entry, ":") > 0) next
+			if (in_cidr(target_num, entry)) {
+				print entry
+				exit 0
+			}
+		}
+	' "$@" 2>/dev/null
+}
+
+match_domain_list() {
+	local domain="$1"
+	shift
+	awk -v target="$domain" '
+		BEGIN {
+			n = split(target, parts, ".")
+			s = parts[n]
+			candidates[s] = 1
+			for (i = n - 1; i >= 1; i--) {
+				s = parts[i] "." s
+				candidates[s] = 1
+			}
+		}
+		/^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+		{
+			entry = tolower($1)
+			sub(/^\.+/, "", entry)
+			sub(/\.+$/, "", entry)
+			if (entry in candidates) {
+				print entry
+				exit 0
+			}
+		}
+	' "$@" 2>/dev/null
+}
+
+route_check_action() {
+	local raw="${1:-}" target routing_mode routing_paused iran_direct action reason match=''
+	target="$(printf '%s' "$raw" | tr 'A-Z' 'a-z' |
+		sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#^[a-z][a-z0-9+.-]*://##; s#/.*$##; s/:[0-9]*$//; s/^\.*//; s/\.*$//')"
+	if ! valid_ipv4 "$target" && ! valid_dns_name "$target"; then
+		die 'Enter a valid domain name or IPv4 address'
+	fi
+	routing_mode="$(getv_default domains routing_mode split)"
+	routing_paused="$(getv_default domains paused 0)"
+	iran_direct="$(getv_default domains iran_direct 0)"
+
+	if [ "$routing_paused" = 1 ]; then
+		action='wan'
+		reason='paused'
+	elif valid_ipv4 "$target"; then
+		if printf '%s\n' '10.0.0.0/8' '100.64.0.0/10' '127.0.0.0/8' '169.254.0.0/16' \
+			'172.16.0.0/12' '192.168.0.0/16' '198.18.0.0/15' '224.0.0.0/4' |
+			match_ipv4_list "$target" - | grep -q .; then
+			action='local'
+			reason='private-ip'
+			match="$target"
+		else
+			if [ "$iran_direct" = 1 ] && [ -r "$root/etc/ikev2-manager/iran-cidrs.txt" ]; then
+				match="$(match_ipv4_list "$target" "$root/etc/ikev2-manager/iran-cidrs.txt")"
+			fi
+			if [ -n "$match" ]; then
+				action='wan'
+				reason='iran-direct'
+			else
+				for addr_file in "$root/etc/pbr-ikev2-addresses.txt" "$root/etc/pbr-ikev2-addresses.manual.txt"; do
+					[ -r "$addr_file" ] || continue
+					match="$(match_ipv4_list "$target" "$addr_file")"
+					[ -z "$match" ] || break
+				done
+				if [ -n "$match" ]; then
+					action='vpn'
+					reason='policy-address'
+				elif [ "$routing_mode" = global ]; then
+					action='vpn'
+					reason='global-mode'
+					match='0.0.0.0/0'
+				else
+					action='wan'
+					reason='default-wan'
+				fi
+			fi
+		fi
+	else
+		if [ "$iran_direct" = 1 ] && [ -r "$root/etc/ikev2-manager/iran-domains.txt" ]; then
+			match="$(match_domain_list "$target" "$root/etc/ikev2-manager/iran-domains.txt")"
+		fi
+		if [ -n "$match" ]; then
+			action='wan'
+			reason='iran-direct'
+		else
+			for dom_file in "$root/etc/pbr-ikev2-domains.txt" "$root/etc/pbr-ikev2-domains.manual.txt"; do
+				[ -r "$dom_file" ] || continue
+				match="$(match_domain_list "$target" "$dom_file")"
+				[ -z "$match" ] || break
+			done
+			if [ -n "$match" ]; then
+				action='vpn'
+				reason='policy-domain'
+			elif [ "$routing_mode" = global ]; then
+				action='vpn'
+				reason='global-mode'
+				match='*'
+			else
+				action='wan'
+				reason='default-wan'
+			fi
+		fi
+	fi
+
+	printf 'target=%s\n' "$target"
+	printf 'action=%s\n' "$action"
+	printf 'reason=%s\n' "$reason"
+	printf 'match=%s\n' "$match"
+	printf 'routing_mode=%s\n' "$routing_mode"
+	printf 'paused=%s\n' "$routing_paused"
+}
+
+sanitized_logs_action() {
+	{
+		if command -v logread >/dev/null 2>&1; then
+			logread 2>/dev/null |
+				grep -iE 'charon|ikev2|sing-box|pbr|dnsproxy' |
+				tail -n 100
+		fi
+		if [ -r "$root/tmp/ikev2-manager-action.log" ]; then
+			printf '\n--- Action log ---\n'
+			tail -n 40 "$root/tmp/ikev2-manager-action.log" 2>/dev/null || true
+		fi
+	} | sed -E \
+		-e 's/([Ss][Ee][Cc][Rr][Ee][Tt][[:space:]]*=[[:space:]]*)[^[:space:]]+/\1[REDACTED]/g' \
+		-e 's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]*[:=][[:space:]]*)[^[:space:]]+/\1[REDACTED]/g' \
+		-e 's/0s[A-Za-z0-9+\/=]{8,}/[REDACTED_SECRET]/g' \
+		-e 's/([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9._~+\/-]+=*/\1[REDACTED]/g' \
+		-e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----/[REDACTED PRIVATE KEY]/g'
+}
+
 run_action() {
 	id="$1"
 	kind="$2"
@@ -1363,6 +1897,17 @@ run_action() {
 				action_status "$id" error 'Settings were saved, but the tunnel could not be stopped cleanly.'
 			fi
 			;;
+		tunnel-dns)
+			action_status "$id" running 'Verifying and applying tunnel DNS...'
+			tdns_rc=0
+			tunnel_dns_apply "$1" "$2" "$3" || tdns_rc=$?
+			case "$tdns_rc" in
+				0) action_status "$id" ok 'Tunnel DNS updated.' ;;
+				3) action_status "$id" ok 'Tunnel DNS saved; active once the tunnel is connected.' ;;
+				2) action_status "$id" error "Probing $1 through the tunnel failed; previous tunnel DNS restored." ;;
+				*) action_status "$id" error 'Unable to save tunnel DNS settings.' ;;
+			esac
+			;;
 		advanced-set)
 			action_status "$id" running 'Validating and loading the custom profile...'
 			if ( advanced_set "$1" "$2" ); then
@@ -1393,9 +1938,14 @@ case "${1:-}" in
 		widget_status
 		;;
 	client-get)
-		for key in enabled remote_address remote_id username dpd mtu custom_config; do
+		for key in enabled remote_address remote_id username client_cert client_key \
+			server_ca backup_servers favorite_servers dpd mtu custom_config; do
 			printf '%s=%s\n' "$key" "$(getv client "$key")"
 		done
+		printf 'auth_method=%s\n' \
+			"$(getv_default client auth_method eap-mschapv2)"
+		printf 'auto_recover=%s\n' \
+			"$(getv_default client auto_recover 0)"
 		printf 'reconnect_cooldown=%s\n' \
 			"$(getv_default client reconnect_cooldown 15)"
 		printf 'tunnel_dns_provider=%s\n' \
@@ -1413,6 +1963,11 @@ case "${1:-}" in
 		printf 'tunnel_dns_active=%s\n' "$active"
 		printf 'tunnel_dns_failures=%s\n' \
 			"$(sed -n 's/^failures=//p' "$tunnel_dns_state" 2>/dev/null | tail -n1)"
+		read_health_status
+		printf 'health=%s\n' "$health_state"
+		printf 'probe_failures=%s\n' "$health_probe_failures"
+		printf 'exit_ip=%s\n' "$health_exit_ip"
+		printf 'exit_loc=%s\n' "$health_exit_loc"
 		if [ -d "$root/sys/class/net/ipsec-out" ]; then
 			printf 'interface_present=1\n'
 		else
@@ -1425,8 +1980,28 @@ case "${1:-}" in
 		[ -n "$client_input_file" ] || client_input_file="$(input_file_for client "${2:-}")"
 		consume_client_input
 		;;
+	tunnel-dns-start)
+		tunnel_dns_start "${2:-}"
+		;;
+	client-favorites)
+		client_favorites_action "${2:-}"
+		;;
+	probe-servers)
+		[ "$#" -eq 2 ] || die 'Expected: host[,host...]'
+		probe_servers_action "$2"
+		;;
+	self-test)
+		self_test_action
+		;;
+	route-check)
+		[ "$#" -eq 2 ] || die 'Expected: domain-or-ipv4'
+		route_check_action "$2"
+		;;
+	logs)
+		sanitized_logs_action
+		;;
 	client-material-import)
-		[ "$#" -eq 3 ] || die 'Expected: cert|key input-token'
+		[ "$#" -eq 3 ] || die 'Expected: cert|key|ca input-token'
 		import_client_material "$2" "$3"
 		;;
 	reconnect-client)
@@ -1436,6 +2011,9 @@ case "${1:-}" in
 		;;
 	ensure-client)
 		ensure_client_action
+		;;
+	auto-recover)
+		auto_recover_action
 		;;
 	advanced-start)
 		[ "$#" -eq 3 ] || die 'Expected: profile input-token'
@@ -1475,6 +2053,6 @@ case "${1:-}" in
 		advanced_read "${2:-}"
 		;;
 	*)
-		die 'Usage: ikev2-manager {overview|widget-status|client-get|client-input|client-material-import|reconnect-client|ensure-client|action-status|advanced-mode|advanced-read|advanced-start|advanced-reset-start|reload}'
+		die 'Usage: ikev2-manager {overview|widget-status|client-get|client-input|tunnel-dns-start|client-favorites|probe-servers|self-test|route-check|logs|client-material-import|reconnect-client|ensure-client|auto-recover|action-status|advanced-mode|advanced-read|advanced-start|advanced-reset-start|reload}'
 		;;
 esac

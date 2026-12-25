@@ -83,7 +83,12 @@ run_device() {
 # Reading works before the import has run, so an upgraded package keeps
 # listing the same devices until the first change.
 run_device dump | grep -Fxq 'addr=192.168.1.50 mode=domain'
-run_device clients | grep -Fxq "192.168.1.50	laptop	02:00:00:00:00:50"
+run_device clients | grep -Fxq "192.168.1.50	laptop	02:00:00:00:00:50	0"
+run_device pin-lease 192.168.1.50 02:00:00:00:00:50 laptop >/dev/null
+grep -Fxq 'ikev2_host_192_168_1_50=host' "$tmp/uci/dhcp"
+grep -Fxq 'ikev2_host_192_168_1_50.ip=192.168.1.50' "$tmp/uci/dhcp"
+grep -Fxq 'ikev2_host_192_168_1_50.mac=02:00:00:00:00:50' "$tmp/uci/dhcp"
+run_device clients | grep -Fxq "192.168.1.50	laptop	02:00:00:00:00:50	1"
 run_device zones | grep -Fxq 'lan=lan iot'
 run_device zones | grep -Fxq 'wan=wan'
 

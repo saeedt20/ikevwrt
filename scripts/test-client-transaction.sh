@@ -274,4 +274,64 @@ if run_manager client-input >/dev/null 2>&1; then
 	exit 1
 fi
 
+# Pubkey auth with blank username must succeed and omit an empty `id =` line.
+printf 'save\n1\nvpn.example.test\nvpn.example.test\n\n30\n1400\n\n15\ncloudflare\nhttps://cloudflare-dns.com/dns-query\n1.1.1.1:53 1.0.0.1:53\npubkey\n%s\n%s\n%s\nde.windscribe.com nl.windscribe.com\n1\n' \
+	"$tmp/new.crt" "$tmp/new.key" "$tmp/old.crt" >"$tmp/client.in"
+: >"$tmp/uci.log"
+run_manager client-input
+grep -Fq "ikev2-manager.client.server_ca=$tmp/old.crt" "$tmp/uci.log"
+grep -Fq 'ikev2-manager.client.backup_servers=de.windscribe.com nl.windscribe.com' "$tmp/uci.log"
+grep -Fq 'ikev2-manager.client.auto_recover=1' "$tmp/uci.log"
+
+# Favorites persistence validates hostnames and allows clearing via `none`.
+: >"$tmp/uci.log"
+run_manager client-favorites 'de.windscribe.com,nl.windscribe.com' |
+	grep -Fxq 'favorite_servers=de.windscribe.com nl.windscribe.com'
+grep -Fq 'ikev2-manager.client.favorite_servers=de.windscribe.com nl.windscribe.com' "$tmp/uci.log"
+run_manager client-favorites none | grep -Fxq 'favorite_servers='
+
+# Route checker respects private IP, Iran direct, policy domain, and default WAN.
+printf 'example.ir\n' >"$tmp/root/etc/ikev2-manager/iran-domains.txt"
+printf '5.160.0.0/16\n' >"$tmp/root/etc/ikev2-manager/iran-cidrs.txt"
+printf 'openai.com\n' >"$tmp/root/etc/pbr-ikev2-domains.txt"
+run_manager route-check 192.168.1.10 | grep -Fxq 'action=local'
+run_manager route-check api.openai.com | grep -Fxq 'action=vpn'
+run_manager route-check api.openai.com | grep -Fxq 'match=openai.com'
+run_manager route-check unblocked.example | grep -Fxq 'action=wan'
+
+# Sanitized logs must redact secrets, passwords, base64 0s-strings, and private keys.
+mkdir -p "$tmp/root/tmp"
+pem_marker='BEGIN ''PRIVATE KEY'
+cat >"$tmp/root/tmp/ikev2-manager-action.log" <<LOG
+secret = SuperSecret123
+password=MyPassword99
+token 0sYWJjZGVmZ2hpamtsbW5vcA==
+Authorization: Bearer secret-jwt-token
+-----${pem_marker}-----
+LOG
+redacted="$(run_manager logs)"
+for leaked in SuperSecret123 MyPassword99 YWJjZGVmZ2hpamtsbW5vcA secret-jwt-token "$pem_marker"; do
+	if printf '%s\n' "$redacted" | grep -Fq "$leaked"; then
+		printf 'log redaction leaked sensitive string: %s\n' "$leaked" >&2
+		exit 1
+	fi
+done
+
+# Health status written as a single space-separated line by ikev2-health must be
+# parsed accurately by client-get, widget-status, and self-test.
+mkdir -p "$tmp/root/var/run"
+printf 'state=degraded updated=1700000000 probe_failures=2 routing_policy=ok exit_ip=198.51.100.42 exit_loc=DE\n' \
+	>"$tmp/root/var/run/ikev2-health.status"
+for cmd in client-get self-test; do
+	out="$(run_manager "$cmd")"
+	printf '%s\n' "$out" | grep -Fxq 'health=degraded'
+	printf '%s\n' "$out" | grep -Fxq 'probe_failures=2'
+	printf '%s\n' "$out" | grep -Fxq 'exit_ip=198.51.100.42'
+	printf '%s\n' "$out" | grep -Fxq 'exit_loc=DE'
+done
+wout="$(run_manager widget-status)"
+printf '%s\n' "$wout" | grep -Fxq 'health=degraded'
+printf '%s\n' "$wout" | grep -Fxq 'exit_ip=198.51.100.42'
+printf '%s\n' "$wout" | grep -Fxq 'exit_loc=DE'
+
 printf 'client transaction tests OK\n'

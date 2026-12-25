@@ -56,6 +56,24 @@ TEST_PBR_FAIL=1 run _run update failure >/dev/null
 grep -Fxq state=error "$work/status"
 [ "$(uci -q get ikev2-manager.domains.iran_direct)" = 0 ]
 [ ! -d "$work/lock" ] && [ ! -d "$work/action.lock" ]
+# Verify sync_pbr does not force pbr.config.ipv6_enabled=1 on IPv4-only routers.
+if grep -Fq 'config.ipv6_enabled=1' "$work/config/pbr"; then
+	echo 'Iran direct unexpectedly forced pbr.config.ipv6_enabled=1' >&2; exit 1
+fi
+# Negative !domain and !cidr exclusions remove bundled entries while additions merge.
+first_dom="$(head -n1 "$IKEV2_IRAN_BUNDLE")"
+first_cidr="$(head -n1 "$IKEV2_IRAN_CIDR_BUNDLE")"
+printf 'bale.ai\n5.160.0.0/16\n!%s\n!%s\n' "$first_dom" "$first_cidr" >"$work/etc/iran-extra.txt"
+run _run update update >/dev/null
+grep -Fxq 'bale.ai' "$work/etc/iran-domains.txt"
+grep -Fxq '5.160.0.0/16' "$work/etc/iran-cidrs.txt"
+if grep -Fxq "$first_dom" "$work/etc/iran-domains.txt"; then
+	echo "Excluded domain survived merge: $first_dom" >&2; exit 1
+fi
+if grep -Fxq "$first_cidr" "$work/etc/iran-cidrs.txt"; then
+	echo "Excluded CIDR survived merge: $first_cidr" >&2; exit 1
+fi
+rm -f "$work/etc/iran-extra.txt"
 # Runtime update commands are retired, including the scheduled path.
 for action in refresh refresh-async refresh-if-due; do
 	if run "$action" >/dev/null 2>&1; then echo "Retired action accepted: $action" >&2; exit 1; fi

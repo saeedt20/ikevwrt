@@ -3,7 +3,7 @@
 'use strict';
 'require view';
 'require fs';
-'require ikev2-manager.shared-v25 as common';
+'require ikev2-manager.shared-v26 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -17,6 +17,8 @@ var statusFile    = '/tmp/ikev2-domains-community.status';
 var communityHelper = '/usr/libexec/ikev2-domains-community';
 var domainRouterHelper = '/usr/libexec/ikev2-domain-router';
 var iranDirectHelper = '/usr/libexec/ikev2-iran-direct';
+var systemHelper = '/usr/libexec/ikev2-manager-system';
+var managerHelper = '/usr/libexec/ikev2-manager';
 var serviceSelection = {};
 var serviceRecords = [];
 
@@ -467,26 +469,88 @@ return view.extend({
 		serviceSelection = Object.assign({}, selected);
 
 		var engineResult = common.inlineResult();
+		var modeResult = common.inlineResult();
+		var routingMode = routerStatus.routing_mode === 'global' ? 'global' : 'split';
+		var modeSplitBtn = E('button', {
+			'type': 'button',
+			'class': 'ikev2-seg-btn' + (routingMode === 'split' ? ' selected' : ''),
+			'aria-pressed': routingMode === 'split' ? 'true' : 'false'
+		}, [ _('Split (selected only)') ]);
+		var modeGlobalBtn = E('button', {
+			'type': 'button',
+			'class': 'ikev2-seg-btn' + (routingMode === 'global' ? ' selected' : ''),
+			'aria-pressed': routingMode === 'global' ? 'true' : 'false'
+		}, [ _('Global (all except Iran)') ]);
+		var modeSummary = E('p', { 'class': 'ikev2-engine-summary', 'style': 'margin-top:10px' }, [
+			routingMode === 'global' ?
+				_('All non-Iranian traffic uses the outbound tunnel; Iranian destinations and excluded devices stay on WAN.') :
+				_('Only domains, IP networks, and devices listed in policy use the outbound tunnel.')
+		]);
+		function applyRoutingModeUi(nextMode) {
+			routingMode = nextMode === 'global' ? 'global' : 'split';
+			var isGlobal = routingMode === 'global';
+			modeSplitBtn.classList.toggle('selected', !isGlobal);
+			modeSplitBtn.setAttribute('aria-pressed', !isGlobal ? 'true' : 'false');
+			modeGlobalBtn.classList.toggle('selected', isGlobal);
+			modeGlobalBtn.setAttribute('aria-pressed', isGlobal ? 'true' : 'false');
+			modeSummary.textContent = isGlobal ?
+				_('All non-Iranian traffic uses the outbound tunnel; Iranian destinations and excluded devices stay on WAN.') :
+				_('Only domains, IP networks, and devices listed in policy use the outbound tunnel.');
+		}
+		function switchRoutingMode(nextMode, btn) {
+			if (nextMode === routingMode)
+				return;
+			return common.runJob({
+				button: btn,
+				result: modeResult,
+				busy: _('Updating routing mode...'),
+				success: nextMode === 'global' ?
+					_('Global mode active.') : _('Split mode active.'),
+				failure: _('Unable to update routing mode'),
+				startPath: systemHelper,
+				startArgs: [ 'routing-mode-async', nextMode ],
+				statusPath: systemHelper,
+				statusArgs: [ 'action-status' ],
+				timeout: 180000,
+				onSuccess: function(st) {
+					if (st && st.state !== 'timeout')
+						applyRoutingModeUi(nextMode);
+				}
+			});
+		}
+		modeSplitBtn.addEventListener('click', function() { switchRoutingMode('split', modeSplitBtn); });
+		modeGlobalBtn.addEventListener('click', function() { switchRoutingMode('global', modeGlobalBtn); });
+
 		var iranResult = common.inlineResult();
 		var iranExtraResult = common.inlineResult();
 		var iranExtraArea = E('textarea', {
 			'id': 'ikev2-iran-extra',
 			'class': 'cbi-input-textarea ikev2-domain-editor',
 			'spellcheck': 'false',
-			'placeholder': 'bale.ai\n5.160.0.0/16'
+			'placeholder': 'bale.ai\n5.160.0.0/16\n!example.ir'
 		}, [ iranExtra ]);
 		var iranExtraSave = E('button', {
+			'type': 'button',
 			'class': 'cbi-button cbi-button-action'
-		}, [ _('Save additions') ]);
+		}, [ _('Save and apply') ]);
 		iranExtraSave.addEventListener('click', function() {
 			var token = common.inputToken();
-			iranExtraResult.busy(_('Saving...'));
 			return fs.write('/tmp/ikev2-iran-input-' + token + '.txt',
 				iranExtraArea.value, 384).then(function() {
-				return common.execChecked(iranDirectHelper, [ 'write', token ],
-					_('Unable to save the additions'));
-			}).then(function() {
-				iranExtraResult.ok(_('Saved. Re-enable Iranian direct routing to apply additions.'));
+				return common.runJob({
+					button: iranExtraSave,
+					result: iranExtraResult,
+					busy: _('Saving and applying Iranian rules...'),
+					success: _('Saved and applied.'),
+					failure: _('Unable to save the additions'),
+					startPath: iranDirectHelper,
+					startArgs: [ 'write-apply', token ],
+					statusPath: iranDirectHelper,
+					statusArgs: [ 'status' ],
+					statusIdArg: false,
+					allowImmediate: true,
+					timeout: 240000
+				});
 			}).catch(function(error) {
 				iranExtraResult.err(common.errorMessage(error,
 					_('Unable to save the additions')));
@@ -647,10 +711,90 @@ return view.extend({
 			});
 		});
 
+		var routeCheckInput = E('input', {
+			'type': 'text',
+			'class': 'cbi-input-text',
+			'placeholder': 'example.com or 1.1.1.1',
+			'aria-label': _('Domain or IPv4 address to test')
+		});
+		var routeCheckBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-action'
+		}, [ _('Check route') ]);
+		var routeCheckResult = common.inlineResult();
+		var routeCheckVerdict = E('div', {
+			'class': 'ikev2-route-verdict',
+			'style': 'display:none'
+		});
+		function runRouteCheck() {
+			var target = (routeCheckInput.value || '').trim();
+			if (!target) {
+				routeCheckResult.err(_('Enter a domain name or IPv4 address.'));
+				return;
+			}
+			return common.runAction({
+				button: routeCheckBtn,
+				result: routeCheckResult,
+				busy: _('Checking...'),
+				failure: _('Check failed'),
+				run: function() {
+					return common.execChecked(managerHelper, [ 'route-check', target ], _('Check failed'))
+						.then(function(res) {
+							var st = parseStatus((res && res.stdout) || '');
+							var actionMap = {
+								vpn: { label: _('VPN'), tone: 'good' },
+								wan: { label: _('WAN'), tone: 'neutral' },
+								local: { label: _('Local'), tone: 'info' }
+							};
+							var reasonMap = {
+								'paused': _('Routing is paused'),
+								'private-ip': _('Private or local IPv4 range'),
+								'iran-direct': _('Matched Iran direct list'),
+								'policy-address': _('Matched policy IP rule'),
+								'policy-domain': _('Matched policy domain rule'),
+								'global-mode': _('Global VPN mode default'),
+								'default-wan': _('Default WAN in Split mode')
+							};
+							var badge = actionMap[st.action] || { label: st.action || _('Unknown'), tone: 'neutral' };
+							var parts = [
+								common.pill(badge.label, badge.tone),
+								E('code', {}, [ st.target || target ]),
+								E('span', {}, [ reasonMap[st.reason] || st.reason || '' ])
+							];
+							if (st.match)
+								parts.push(E('code', {}, [ st.match ]));
+							routeCheckVerdict.style.display = '';
+							routeCheckVerdict.replaceChildren.apply(routeCheckVerdict, parts);
+							routeCheckResult.clear();
+						});
+				}
+			});
+		}
+		routeCheckBtn.addEventListener('click', runRouteCheck);
+		routeCheckInput.addEventListener('keydown', function(ev) {
+			if (ev.key === 'Enter') {
+				if (ev.preventDefault) ev.preventDefault();
+				runRouteCheck();
+			}
+		});
+
 		var serviceResult = common.inlineResult();
+		var serviceCountPill = common.pill('', 'neutral');
+		function updateServiceCountPill() {
+			var count = Object.keys(serviceSelection).length;
+			if (count > 0) {
+				serviceCountPill.style.display = '';
+				common.setPill(serviceCountPill, _('%d selected').format(count), 'info');
+			}
+			else {
+				serviceCountPill.style.display = 'none';
+			}
+		}
+		updateServiceCountPill();
 		// Two columns: the catalogue is a tall stack of short chip rows, so half
 		// the width was empty and the custom services sat below the fold.
 		var serviceCatalog = E('div', { 'class': 'ikev2-service-catalog' });
+		serviceCatalog.addEventListener('change', updateServiceCountPill);
 		var serviceEditor = E('div', {
 			'class': 'ikev2-service-editor',
 			'style': 'display:none;'
@@ -683,7 +827,7 @@ return view.extend({
 			_('Choose a service to inspect or edit, or start a new one.'));
 		var servicePickerControl = E('div', { 'class': 'ikev2-picker-row' });
 		var serviceSave = E('button', {
-			'class': 'cbi-button cbi-button-apply',
+			'class': 'cbi-button cbi-button-action',
 			'type': 'button'
 		}, [ _('Save service') ]);
 		var serviceReset = E('button', {
@@ -728,7 +872,7 @@ return view.extend({
 			});
 			[ serviceSave, serviceReset, serviceDelete, serviceCancel,
 			  manageServicesButton, addServiceButton, saveBtn, engineButton,
-			  resolverDiagnosticButton, routerTraffic, logLevel, refreshSourcesButton ].forEach(function(button) {
+			  resolverDiagnosticButton, routerTraffic, logLevel ].forEach(function(button) {
 				if (!button || button === activeButton)
 					return;
 				button.disabled = busy ||
@@ -781,6 +925,7 @@ return view.extend({
 				]));
 			}
 			nodes.forEach(function(node) { serviceCatalog.appendChild(node); });
+			updateServiceCountPill();
 		}
 
 		function refreshServicePicker() {
@@ -1048,88 +1193,6 @@ return view.extend({
 		refreshServicePicker();
 		renderCatalog();
 
-		var domainsContent = E('div', {}, [
-			common.section(_('Iranian destinations via WAN'),
-				_('Bundled domain suffixes and public IP networks bypass the VPN over WAN.'),
-				E('div', {}, [
-					common.toggleRow(iranToggle,
-						_('Send Iranian destinations directly'),
-						'',
-						iranResult.node),
-					E('p', { 'class': 'ikev2-field-help', 'style': 'margin:8px 0 0' }, [
-						_('Current lists: %s domains, %s IP networks').format(iranStatus.domains || '0', iranStatus.cidrs || '0')
-					]),
-					E('details', { 'class': 'ikev2-advanced', 'style': 'margin-top:16px' }, [
-						E('summary', {}, [ _('Your own additions') ]),
-						E('p', { 'class': 'ikev2-note' }, [
-							_('One entry per line: a domain name, or an IP network in CIDR form. These are merged into the bundled lists and are kept across upgrades. Private, reserved and documentation ranges are refused.')
-						]),
-						iranExtraArea,
-						E('div', { 'class': 'ikev2-actions' }, [
-							iranExtraResult.node,
-							iranExtraSave
-						])
-					])
-				])),
-			common.section(_('Domain routing engine'),
-				'',
-				E('div', { 'class': 'ikev2-engine' }, [
-					E('div', { 'class': 'ikev2-engine-head' }, [
-						E('div', { 'class': 'ikev2-engine-state' }, [
-							enginePill,
-							engineSummary
-						]),
-						E('div', { 'class': 'ikev2-engine-action' }, [
-							engineResult.node,
-							engineButton
-						])
-					]),
-					E('div', { 'style': 'margin-top:16px' }, [
-						common.toggleRow(routerTraffic,
-							_('Route router services by domain policy'),
-							_('In Reliable mode, selected domains requested by services on this router use the outbound tunnel. Tunnel transport and local management addresses remain direct.'),
-							routerTrafficResult.node)
-					]),
-					E('details', { 'class': 'ikev2-advanced', 'style': 'margin-top:16px' }, [
-						E('summary', {}, [ _('Logging') ]),
-						E('div', { 'class': 'ikev2-form-grid ikev2-form-grid-compact' }, [
-							common.fieldLabel(_('FakeIP resolver log level'),
-								_('Warnings are quiet enough for normal operation. Information, debug and trace can quickly evict unrelated system events. Changing this while Reliable mode is active restarts its resolver.')),
-							logLevel,
-							common.fieldLabel(_('Temporary diagnostics'),
-								_('Temporarily switches the FakeIP resolver to debug logging, then restores the selected normal level automatically. Starting and ending the capture restart the resolver.')),
-							resolverDiagnosticButton
-						]),
-						Number(routerStatus.system_log_size || 0) > 0 &&
-						Number(routerStatus.system_log_size || 0) < 512 ?
-							E('div', { 'class': 'ikev2-note warn', 'style': 'margin-top:12px' }, [
-								_('The system log buffer is only %s KiB. Keep the normal level at Warnings and use timed diagnostics for troubleshooting.').format(routerStatus.system_log_size)
-							]) : '',
-						logLevelResult.node,
-						resolverDiagnosticResult.node
-					])
-				])),
-			E('div', { 'class': 'ikev2-destination-editors' }, [
-				common.section(_('Custom domains'),
-					_('One plain domain per line. Custom entries are never overwritten by service updates.'),
-					E('textarea', {
-						'id': 'ikev2-domain-list',
-						'class': 'cbi-input-textarea ikev2-domain-editor',
-						'spellcheck': 'false'
-					}, [ manual ])),
-				common.section(_('Custom IP addresses and networks'),
-					_('One IPv4 address or CIDR network per line. A single address is stored as /32.'),
-					E('textarea', {
-						'id': 'ikev2-address-list',
-						'class': 'cbi-input-textarea ikev2-domain-editor',
-						'spellcheck': 'false',
-						'placeholder': '203.0.113.10\n198.51.100.0/24'
-					}, [ manualAddresses ]))
-			])
-		]);
-
-		var refreshSourcesButton;
-
 		function sourceStamp(value) {
 			return value ? common.formatDate(Number(value) * 1000) : '';
 		}
@@ -1203,14 +1266,131 @@ return view.extend({
 			}, rows));
 		}
 
-		function buildSourcesSection(response) {
-			var body = E('div', {});
-			var result = common.inlineResult();
-			renderSourcesBody(body, (response || {}).stdout || '');
+		var sourcesBody = E('div', {});
+		renderSourcesBody(sourcesBody, (data[7] && data[7].stdout) || '');
 
-			return common.section(_('List sources'),
-				_('Iranian domains are bundled with this application. Other selected service sources are shown below.'), body);
-		}
+		var servicePresetsDisclosure = E('details', { 'class': 'ikev2-dns-disclosure' }, [
+			E('summary', {}, [
+				E('span', {}, [ _('Service presets and list sources') ]),
+				serviceCountPill
+			]),
+			E('div', { 'class': 'ikev2-dns-disclosure-body' }, [
+				E('div', { 'class': 'ikev2-actions spread', 'style': 'margin-bottom:16px' }, [
+					E('span', { 'class': 'ikev2-field-help', 'style': 'margin:0' }, [
+						_('Select services and save at the bottom to rebuild the VPN policy.')
+					]),
+					E('div', { 'class': 'ikev2-actions' }, [ serviceResult.node, manageServicesButton ])
+				]),
+				serviceCatalog,
+				serviceEditor,
+				E('details', { 'class': 'ikev2-advanced' }, [
+					E('summary', {}, [ _('List provenance') ]),
+					sourcesBody
+				])
+			])
+		]);
+
+		var domainsContent = E('div', {}, [
+			common.section(_('Default routing mode'),
+				'',
+				E('div', {}, [
+					E('div', { 'class': 'ikev2-mode-row' }, [
+						E('div', { 'class': 'ikev2-segmented', 'role': 'group', 'aria-label': _('Default routing mode') }, [
+							modeSplitBtn, modeGlobalBtn
+						]),
+						modeResult.node
+					]),
+					modeSummary
+				])),
+			common.section(_('Iranian destinations via WAN'),
+				_('Bundled domain suffixes and public IP networks bypass the VPN over WAN.'),
+				E('div', {}, [
+					common.toggleRow(iranToggle,
+						_('Send Iranian destinations directly'),
+						'',
+						iranResult.node),
+					E('p', { 'class': 'ikev2-field-help', 'style': 'margin:8px 0 0' }, [
+						_('Current lists: %s domains, %s IP networks').format(iranStatus.domains || '0', iranStatus.cidrs || '0')
+					]),
+					E('details', { 'class': 'ikev2-advanced', 'style': 'margin-top:16px' }, [
+						E('summary', {}, [ _('Your own additions and exclusions') ]),
+						E('p', { 'class': 'ikev2-note' }, [
+							_('One entry per line: a domain or IPv4 CIDR to send directly over WAN, or prefix with ! to exclude an entry from the bundled list. Private and reserved ranges are refused.')
+						]),
+						iranExtraArea,
+						E('div', { 'class': 'ikev2-actions', 'style': 'margin-top:12px' }, [
+							iranExtraResult.node,
+							iranExtraSave
+						])
+					])
+				])),
+			common.section(_('Route checker'),
+				'',
+				E('div', {}, [
+					E('div', { 'class': 'ikev2-route-check' }, [
+						routeCheckInput,
+						routeCheckBtn,
+						routeCheckResult.node
+					]),
+					routeCheckVerdict
+				])),
+			common.section(_('Domain routing engine'),
+				'',
+				E('div', { 'class': 'ikev2-engine' }, [
+					E('div', { 'class': 'ikev2-engine-head' }, [
+						E('div', { 'class': 'ikev2-engine-state' }, [
+							enginePill,
+							engineSummary
+						]),
+						E('div', { 'class': 'ikev2-engine-action' }, [
+							engineResult.node,
+							engineButton
+						])
+					]),
+					E('div', { 'style': 'margin-top:16px' }, [
+						common.toggleRow(routerTraffic,
+							_('Route router services by domain policy'),
+							_('In Reliable mode, selected domains requested by services on this router use the outbound tunnel. Tunnel transport and local management addresses remain direct.'),
+							routerTrafficResult.node)
+					]),
+					E('details', { 'class': 'ikev2-advanced', 'style': 'margin-top:16px' }, [
+						E('summary', {}, [ _('Logging') ]),
+						E('div', { 'class': 'ikev2-form-grid ikev2-form-grid-compact' }, [
+							common.fieldLabel(_('FakeIP resolver log level'),
+								_('Warnings are quiet enough for normal operation. Information, debug and trace can quickly evict unrelated system events. Changing this while Reliable mode is active restarts its resolver.')),
+							logLevel,
+							common.fieldLabel(_('Temporary diagnostics'),
+								_('Temporarily switches the FakeIP resolver to debug logging, then restores the selected normal level automatically. Starting and ending the capture restart the resolver.')),
+							resolverDiagnosticButton
+						]),
+						Number(routerStatus.system_log_size || 0) > 0 &&
+						Number(routerStatus.system_log_size || 0) < 512 ?
+							E('div', { 'class': 'ikev2-note warn', 'style': 'margin-top:12px' }, [
+								_('The system log buffer is only %s KiB. Keep the normal level at Warnings and use timed diagnostics for troubleshooting.').format(routerStatus.system_log_size)
+							]) : '',
+						logLevelResult.node,
+						resolverDiagnosticResult.node
+					])
+				])),
+			E('div', { 'class': 'ikev2-destination-editors' }, [
+				common.section(_('Custom domains'),
+					_('One plain domain per line. Custom entries are never overwritten by service updates.'),
+					E('textarea', {
+						'id': 'ikev2-domain-list',
+						'class': 'cbi-input-textarea ikev2-domain-editor',
+						'spellcheck': 'false'
+					}, [ manual ])),
+				common.section(_('Custom IP addresses and networks'),
+					_('One IPv4 address or CIDR network per line. A single address is stored as /32.'),
+					E('textarea', {
+						'id': 'ikev2-address-list',
+						'class': 'cbi-input-textarea ikev2-domain-editor',
+						'spellcheck': 'false',
+						'placeholder': '203.0.113.10\n198.51.100.0/24'
+					}, [ manualAddresses ]))
+			]),
+			servicePresetsDisclosure
+		]);
 
 		var saveResult = common.inlineResult();
 		saveBtn = E('button', { 'class': 'cbi-button cbi-button-apply' }, [ _('Save') ]);

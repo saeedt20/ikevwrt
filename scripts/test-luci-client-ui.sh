@@ -122,7 +122,7 @@ const fsStub = {
 		if (args && args[0] === 'client-material-import') {
 			materialImports.push(args);
 			return Promise.resolve({ code: 0, stdout: 'path=/etc/ikev2-manager/client-imported-' +
-				(args[1] === 'cert' ? 'cert' : 'key') + '.pem\n' });
+				args[1] + '.pem\n' });
 		}
 		return Promise.resolve({ code: 0, stdout: '' });
 	},
@@ -228,16 +228,6 @@ for (const method of ['eap-mschapv2', 'pubkey', 'eap-tls']) {
   fail('authentication left irrelevant fields or labels visible: ' + method);
 }
 auth.value = 'eap-mschapv2'; auth.listeners.change();
-for (const [name, field] of Object.entries(fields)) {
- const control = name === 'certificate' || name === 'key' ? field.children[1].children[0] :
-  name === 'server' ? field.children[1].children[1].children[0].children[0] : field.children[1];
- if (!control || !control.id || field.children[0].htmlFor !== control.id)
-  fail('connection field lacks a label association: ' + name);
-}
-if (fields.address || fields.identity)
- fail('manual Remote address and Remote identity fields must be removed');
-if (!fields.server)
- fail('Windscribe server selector field is missing');
 function findNodesByClass(node, cls, out) {
  if (!node || typeof node !== 'object') return out;
  if (node.attrs && typeof node.attrs['class'] === 'string' &&
@@ -250,6 +240,17 @@ function hasNodeText(node, text) {
  return Boolean(node && typeof node === 'object' &&
   (node.textContent === text || (node.children || []).some(child => hasNodeText(child, text))));
 }
+const searchWrap = findNodesByClass(fields.server, 'ikev2-server-search-wrap', [])[0];
+for (const [name, field] of Object.entries(fields)) {
+ const control = name === 'certificate' || name === 'key' ? field.children[1].children[0] :
+  name === 'server' ? searchWrap.children[0] : field.children[1];
+ if (!control || !control.id || field.children[0].htmlFor !== control.id)
+  fail('connection field lacks a label association: ' + name);
+}
+if (fields.address || fields.identity)
+ fail('separate Remote address and Remote identity top-level fields must stay unified in server selector');
+if (!fields.server)
+ fail('Windscribe server selector field is missing');
 const countryButtons = findNodesByClass(fields.server, 'ikev2-country-btn', []);
 if (countryButtons.length !== 72)
  fail('expected 72 Windscribe country buttons, got ' + countryButtons.length);
@@ -261,8 +262,8 @@ if (totalServers !== 200)
 // Legacy non-catalog server stays visible with a warning until user switches.
 if (!hasNodeText(fields.server, 'vpn.example.net') || !hasNodeText(fields.server, 'Saved'))
  fail('legacy saved server was not preserved with a notice');
-const searchBox = fields.server.children[1].children[1].children[0].children[0];
-const clearSearch = fields.server.children[1].children[1].children[0].children[1];
+const searchBox = searchWrap.children[0];
+const clearSearch = searchWrap.children[1];
 searchBox.value = 'frankfurt';
 searchBox.listeners.input();
 const visibleAfterSearch = countryButtons.filter(btn => btn.style.display !== 'none');
@@ -278,22 +279,31 @@ if (cityButtons.length !== 3)
  fail('expected 3 Germany server buttons, got ' + cityButtons.length);
 cityButtons[1].listeners.click();
 const savedPayloads = [];
+const tdnsPayloads = [];
+const tdnsExecs = [];
 const saveFs = {
  exec: function(helper, args) {
   if (args && args[0] === 'client-input')
    return Promise.resolve({ code: 0, stdout: 'action_id=save-test\n' });
+  if (args && args[0] === 'tunnel-dns-start') {
+   tdnsExecs.push(args);
+   return Promise.resolve({ code: 0, stdout: 'action_id=tdns-test\n' });
+  }
   if (args && args[0] === 'action-status')
-   return Promise.resolve({ code: 0, stdout: 'action_id=save-test\nstate=ok\n' });
+   return Promise.resolve({ code: 0, stdout: 'action_id=' + (args[1] || 'save-test') + '\nstate=ok\n' });
   return fsStub.exec(helper, args);
  },
  stat: fsStub.stat,
  write: function(name, content) {
   if (name.indexOf('/var/run/ikev2-manager-client-') === 0)
    savedPayloads.push(content);
+  if (name.indexOf('/var/run/ikev2-manager-tdns-') === 0)
+   tdnsPayloads.push(content);
   return Promise.resolve();
  }
 };
-const saveView = loadModule('client.js', common, saveFs);
+const saveCommon = loadModule('shared.js', null, saveFs);
+const saveView = loadModule('client.js', saveCommon, saveFs);
 const savePage = saveView.render(data);
 const saveFields = {};
 walkFields(savePage, saveFields);
@@ -311,6 +321,26 @@ const serverSaveTest = Promise.resolve(saveApplyBtn.listeners.click()).then(func
  const lines = savedPayloads[0].split('\n');
  if (lines[2] !== chosenSaveHost || lines[3] !== chosenSaveHost)
   fail('saving Windscribe server did not populate both remote_address and remote_id: ' + JSON.stringify(lines.slice(0, 5)));
+ // Switch to Custom server mode and verify custom address/identity save cleanly.
+ const customModeBtn = findNodesByClass(saveFields.server, 'ikev2-seg-btn', []).find(btn => hasNodeText(btn, 'Custom server'));
+ if (!customModeBtn) fail('Custom server toggle button is missing');
+ customModeBtn.listeners.click();
+ const customInputs = findNodesByClass(saveFields.server, 'ikev2-custom-server-grid', [])[0];
+ const customAddr = customInputs.children[0].children[1];
+ const customId = customInputs.children[1].children[1];
+ customAddr.value = 'custom.vpn.example';
+ customId.value = 'id.vpn.example';
+ return Promise.resolve(saveApplyBtn.listeners.click()).then(function() {
+  const customLines = savedPayloads[1].split('\n');
+  if (customLines[2] !== 'custom.vpn.example' || customLines[3] !== 'id.vpn.example')
+   fail('Custom server mode did not save custom address and identity');
+ });
+});
+const tdnsApplyBtn = findNodesByClass(savePage, 'cbi-button-action', []).find(btn => hasNodeText(btn, 'Apply tunnel DNS'));
+if (!tdnsApplyBtn) fail('Apply tunnel DNS button is missing');
+const tdnsApplyTest = Promise.resolve(tdnsApplyBtn.listeners.click()).then(function() {
+ if (!tdnsPayloads.length || !tdnsExecs.length)
+  fail('Apply tunnel DNS did not use decoupled tunnel-dns-start flow');
 });
 const childStart = source.indexOf('function installedOutboundChild(');
 const childEnd = source.indexOf('function connectionField(', childStart);
@@ -480,8 +510,8 @@ if (probe.disabled)
 const setupValue = [
 	'configured=1', 'routing_paused=1', 'wan_interface=wan', 'wan_zone=wan',
 	'source_interfaces=lan', 'source_zones=lan', 'dns_enforce=1', 'block_dot=1',
-	'source_include_vpn=1', 'engine=fakeip', 'service=running', 'healthy=yes',
-	'state=active'
+	'source_include_vpn=1', 'zapret_installed=0', 'engine=fakeip', 'service=running',
+	'healthy=yes', 'state=active'
 ].join('\n');
 const doctorOut = [ 'diagnostic_status=ok', 'dependencies_ok=yes', 'readiness=ok' ].join('\n');
 const setupView = loadModule('setup.js', common);
@@ -491,13 +521,19 @@ let setupPage;
 try {
 	setupPage = setupView.render([
 		{ stdout: setupValue }, { stdout: doctorOut }, { stdout: '' },
-		{ stdout: '' }, { stdout: '' }, { stdout: '' }
+		{ stdout: 'addr=192.168.1.50 mode=exclude\n' },
+		{ stdout: '192.168.1.50\tlaptop\t02:00:00:00:00:50\t0\n' },
+		{ stdout: '' }
 	]);
 } catch (error) {
 	fail('setup.js render() threw: ' + (error && error.stack ? error.stack : error));
 }
 if (!setupPage || !setupPage.children || !setupPage.children.length)
 	fail('setup.js render() produced an empty page');
+if (hasText(setupPage, 'Zapret'))
+	fail('Zapret column rendered even when zapret_installed=0');
+if (!hasText(setupPage, 'Pin IP'))
+	fail('Pin IP control missing for dynamic DHCP client');
 
 // A slow dependency probe must not keep the whole overview behind a spinner.
 let finishDoctor;
@@ -571,7 +607,7 @@ try {
 	editorPage = editor.render([
 		'example.com\n', 'openai telegram', policyStatus,
 		{ code: 0, stdout: '' }, 'example.com\n',
-		{ code: 0, stdout: 'engine=fakeip\nservice=running\nnft=active\nrule=active' },
+		{ code: 0, stdout: 'engine=fakeip\nservice=running\nnft=active\nrule=active\nrouting_mode=split' },
 		'203.0.113.10\n',
 		{ code: 0, stdout: editorSources }
 	]);
@@ -591,9 +627,10 @@ if (/lines\.push\('selected=' \+ st\.selected\)/.test(editorSource))
 	fail('the policy page still dumps raw status keys');
 if (editorSource.indexOf("common.setPill(policyPill") < 0)
 	fail('the policy page no longer reports its state at all');
-// Hiding the panels must not remove service selections from later saves.
-if (hasText(editorPage, 'Services') || hasText(editorPage, 'List sources'))
- fail('hidden policy panels are still mounted');
+// Service presets and list sources live inside a collapsed disclosure by default.
+const presetDisclosures = firstWithClass(editorPage, 'ikev2-dns-disclosure', []);
+if (!presetDisclosures.length || presetDisclosures[0].attrs.open != null)
+	fail('service presets disclosure must start collapsed');
 const originalWrite = fsStub.write;
 const originalExec = fsStub.exec;
 let preservedServices = null;
@@ -640,8 +677,8 @@ advanced.toggle.listeners.click({});
 if (advanced.panel.style.display !== 'none')
 	fail('the advanced toggle did not close the panel again');
 
-// Both visible path fields must have a real local-file picker. Choosing a file
-// uploads PEM bytes and fills the router path, without applying the connection.
+// All three PEM path fields (client cert, client key, server CA) must have a
+// real local-file picker. Choosing a file uploads PEM bytes and fills the router path.
 function visit(node, found) {
 	if (!node || typeof node !== 'object') return;
 	if (node.attrs && node.attrs['class'] === 'ikev2-file-picker') found.push(node);
@@ -649,28 +686,29 @@ function visit(node, found) {
 }
 const pickers = [];
 visit(page, pickers);
-if (pickers.length !== 2)
-	fail('expected certificate and private-key path fields with browse buttons');
+if (pickers.length !== 3)
+	fail('expected certificate, private-key, and server-CA path fields with browse buttons, got ' + pickers.length);
 global.FileReader = class {
 	readAsText(file) {
 		this.result = file.content;
 		this.onload();
 	}
 };
-Promise.all([ setupLoadTest, preservationTest, serverSaveTest ].concat(pickers.map(function(picker, index) {
+const expectedKinds = [ 'cert', 'key', 'ca' ];
+Promise.all([ setupLoadTest, preservationTest, serverSaveTest, tdnsApplyTest ].concat(pickers.map(function(picker, index) {
 	const field = picker.children[0];
 	const button = picker.children[1];
 	const chooser = picker.children[2];
 	if (button.tagName !== 'BUTTON' || chooser.attrs.type !== 'file')
 		fail('path field lacks a browse button and local file input');
-	chooser.files = [ { size: 64, content: index ? 'PRIVATE KEY PEM' : 'CERTIFICATE PEM' } ];
+	chooser.files = [ { size: 64, content: 'PEM CONTENT ' + expectedKinds[index] } ];
 	return chooser.listeners.change().then(function() {
 		if (field.value !== '/etc/ikev2-manager/client-imported-' +
-			(index ? 'key' : 'cert') + '.pem')
+			expectedKinds[index] + '.pem')
 			fail('uploaded router path was not written into the matching field');
 	});
 }))).then(function() {
-	if (materialWrites.length !== 2 || materialImports.length !== 2)
+	if (materialWrites.length !== 3 || materialImports.length !== 3)
 		fail('the local files were not uploaded through the restricted helper');
 	if (!materialWrites.every(function(entry) { return entry[2] === 384; }))
 		fail('uploaded PEM input did not request mode 0600');

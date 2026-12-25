@@ -3,14 +3,14 @@
 ## Traffic paths
 
 ```text
-Selected domain
+Selected domain (Split mode) or non-Iranian domain (Global mode)
 client -> dnsmasq -> sing-box FakeIP -> nftables TProxy
        -> source policy -> PBR mark -> ipsec-out -> IKEv2 gateway
 
-Selected IPv4/CIDR
-client -> PBR destination rule -> ipsec-out -> IKEv2 gateway
+Selected IPv4/CIDR (or default non-Iranian IPv4 in Global mode)
+client -> PBR / device-policy mark -> ipsec-out -> IKEv2 gateway
 
-Ordinary destination
+Iranian domain/CIDR or ordinary Split-mode destination
 client -> normal OpenWrt routing -> WAN
 ```
 
@@ -21,6 +21,15 @@ network and binds its outbound connection to `ipsec-out`.
 Direct-IP service networks and administrator-defined IPv4/CIDR entries use a
 separate PBR destination policy. Both paths share the same covered networks,
 device exclusions and fail-closed routing table.
+
+When **Global except Iran** (`domains.routing_mode=global`) is enabled,
+`ikev2-device-routing` installs a `ikev2-device:global-vpn` nftables rule that
+marks non-excluded covered LAN traffic for `pbr_ikev2out` and sends unmatched
+FakeIP traffic to the always-tunnel TProxy inbound (`1604`). The Iran-direct
+PBR include (`pbr.user.ikev2-iran`) inserts a priority rule ahead of PBR's
+marked-packet return so bundled Iranian domains and IPv4 CIDRs (plus custom
+additions, minus `!` exclusions) remark back to WAN. IPv6 CIDRs and `6#`
+dnsmasq nftsets are emitted only when `pbr.config.ipv6_enabled == 1`.
 
 When Discord is selected, its UDP voice IP-discovery packet is classified
 before routing. The exact destination IPv4 address and UDP port are retained in
@@ -57,11 +66,10 @@ matching SA is additionally rejected by the kernel XFRM policy.
 
 ```text
 ipsec-out  if_id 42  outbound client
-ipsec-in   if_id 43  inbound server
 ```
 
 strongSwan does not install routes into the main table. The runtime owns the
-XFRM interfaces, synchronizes virtual addresses and lets PBR own route
+outbound XFRM interface, synchronizes virtual addresses and lets PBR own route
 selection.
 
 Shutdown removes live PBR and firewall references before bringing XFRM links
@@ -72,17 +80,15 @@ reboots.
 
 ## DNS
 
-`dnsmasq-full` remains the resolver for LAN and inbound VPN clients:
+`dnsmasq-full` remains the resolver for protected LAN clients:
 
 ```text
 client -> dnsmasq-full -> sing-box DNS -> dnsproxy or existing resolver
 ```
 
 When plain-DNS enforcement is enabled, TCP/UDP port 53 from every protected
-local zone is redirected to dnsmasq. If the inbound VPN server is selected as a
-protected network, the same redirect is installed for `ipsec-in`; a client
-cannot obtain a real address from an external plain-DNS resolver and bypass
-FakeIP domain routing.
+local zone is redirected to dnsmasq; a client cannot obtain a real address from
+an external plain-DNS resolver and bypass FakeIP domain routing.
 
 Reliable mode disables the dnsmasq cache and stores FakeIP mappings in
 `/etc/ikev2-manager/domain-router-cache.db`. Existing mappings therefore
@@ -132,29 +138,20 @@ group, and a failed refresh restores the previous resolver state.
 
 DNS-segment health checks probe one representative suffix through both the
 segment listener and the normal dnsmasq path. All suffixes in a segment share
-those components, so diagnostic work stays bounded. Inbound session policy is
-maintained by a separate event watcher and cannot be delayed by DNS or tunnel
-probes.
+those components, so diagnostic work stays bounded.
 
 Destination resolution follows the selected traffic path. The direct outbound
 uses the ordinary WAN upstream. The IKEv2 outbound uses an in-process DoH
-resolver bound to `ipsec-out`, so the address returned for a selected service
-comes from the same network geography as its connection. Its bootstrap DNS is
-also bound to `ipsec-out` and does not change global client DNS behavior. The
-configured DoH servers are ordered. The existing health loop probes the active
-server once per minute and switches only after two consecutive failures and a
-successful DNS query through the next server. A temporary sing-box worker
-performs the query with both bootstrap UDP and DoH bound to `ipsec-out`, using
-the same resolver configuration as the live worker and no response cache.
-The worker is bounded and removed after each probe. Before the disruptive
-sing-box refresh it also proves unrelated HTTPS data-plane traffic through
-`ipsec-out`. A ten-minute return dampener requires four failures before
-switching back to the previous endpoint, preventing transient path degradation
-from repeatedly restarting active proxied connections. The selected request
-remains fail-closed while no configured resolver is healthy; no WAN resolver is
-used as a recovery path. The active choice is runtime state, while the ordered
-list remains UCI configuration, so reboot and manual reordering return to the
-administrator's primary server.
+resolver bound to `ipsec-out` selected from a strict 4-provider allowlist
+(`cloudflare`, `google`, `quad9`, `opendns`), so the address returned for a
+selected service comes from the same network geography as its connection. Its
+bootstrap DNS is also bound to `ipsec-out` and does not change global client
+DNS behavior. Switching Tunnel DNS providers runs through a decoupled async
+worker (`ikev2-manager tunnel-dns-start`) that probes the chosen provider
+through `ipsec-out` with a temporary bounded sing-box worker and rolls back
+on failure without touching VPN credentials or restarting the IKEv2 tunnel.
+Outages never silently switch providers or fall back to WAN resolvers; the
+selected request remains fail-closed while the chosen resolver is unreachable.
 
 Destination DNS segments are explicit, locally maintained suffix lists. Each
 enabled segment runs an application-owned loopback dnsproxy instance with its
@@ -257,18 +254,6 @@ service definition and selection are restored.
 
 ## Ownership and recovery
 
-The inbound user-policy nftables table is also an early boot guard. It is
-installed before strongSwan can accept inbound clients, initially with empty
-session sets. A dedicated watcher subscribes to strongSwan's VICI
-`child-updown` events and immediately performs the same complete, validated,
-atomic reconciliation used by manual policy changes. Events are triggers, not
-an authorization source: the reconciliation reads the current EAP identities
-and virtual addresses back from strongSwan. A periodic full snapshot refreshes
-timeout-backed entries and recovers from a lost event. During
-managed shutdown it remains installed until broad fw4 forwarding has been
-removed and the XFRM interfaces are down. This prevents a boot or teardown
-window in which per-user access limits are absent.
-
 Persistent settings live in `/etc/config/ikev2-manager`. Generated UCI sections
 use the `ikev2pbr_` prefix. Disabling managed mode removes generated network,
 firewall and PBR state while preserving user settings, certificates and
@@ -296,27 +281,28 @@ source networks.
 
 The health service checks:
 
-- outbound CHILD_SA data-plane reachability;
+- outbound CHILD_SA data-plane reachability, recording live `exit_ip` and
+  `exit_loc` telemetry;
 - virtual IP and fail-closed routes;
 - sing-box, dnsmasq, TProxy and policy-rule invariants;
 - every enabled destination DNS segment, with per-segment degraded status;
-- the direct-service CIDR PBR rule;
-- inbound server configuration drift.
+- the direct-service CIDR PBR rule.
 
-Repairs are serialized and avoid restarting WAN or the router. The health loop
-reports a failed HTTPS data probe as degraded without terminating an installed
-SA. It never starts a global PBR rebuild: missing PBR state is reported as degraded
-until an explicit Apply. PBR set snapshots and destination-segment probes run
-once per minute. Inbound identity policy has its own VICI watcher and periodic
-reconciliation backstop. The loop yields while a configuration transaction
-owns the global action lock. A bounded local domain-router lock then closes the
-remaining check-to-lock race without concealing a stuck runtime operation.
-The watcher accepts no command-line operations, and a stale-safe PID lock
-permits exactly one loop even when it is invoked outside procd. PID publication,
-stale-owner reclamation and release share a permanent kernel-flock gate inode;
-release checks the owner PID and process-start identity. The global action lock
-uses the same gate protocol. Orderly shutdown
-persists the warm PBR sets before releasing that lock.
+Repairs are serialized and avoid restarting WAN or the router. By default, the
+health loop reports a failed HTTPS data probe as degraded without terminating an
+installed SA; when `client.auto_recover=1` is explicitly enabled and WAN has a
+default route, 3 consecutive probe failures trigger rate-limited reconnection or
+rotation across `client.backup_servers`. The watcher never starts a global PBR
+rebuild: missing PBR state is reported as degraded until an explicit Apply. PBR
+set snapshots and destination-segment probes run once per minute. The loop
+yields while a configuration transaction owns the global action lock. A bounded
+local domain-router lock then closes the remaining check-to-lock race without
+concealing a stuck runtime operation. The watcher accepts no command-line
+operations, and a stale-safe PID lock permits exactly one loop even when it is
+invoked outside procd. PID publication, stale-owner reclamation and release
+share a permanent kernel-flock gate inode; release checks the owner PID and
+process-start identity. The global action lock uses the same gate protocol.
+Orderly shutdown persists the warm PBR sets before releasing that lock.
 
 All mutating LuCI actions use detached workers with per-action status files and
 a shared router-action lock. A second action fails promptly instead of queuing
@@ -332,44 +318,14 @@ Only Site Link's applied snapshot grants that ownership; an unsaved or failed
 candidate does not. Package removal itself has a narrower lifecycle contract
 and preserves user configuration.
 
-## Inbound server
-
-The optional inbound server uses certificate authentication for the router and
-EAP-MSCHAPv2 for users. Traffic selectors decide what clients send into IKEv2;
-firewall permissions independently allow Internet, selected local zones and
-router services.
-
-Server access settings are defaults. A managed user can inherit them or
-override router access, Internet forwarding and local-network access. Limited
-local access accepts IPv4 addresses and CIDR networks. Per-user TCP/UDP router
-ports remain available even when general router access is denied. Firewall4
-opens only the union of configured ports from the inbound zone; the app-owned
-identity-to-address rules narrow that union for each active user. A PBR
-exclusion marks that user's Internet traffic for the normal WAN after the
-shared classifiers. In FakeIP mode a separate TProxy inbound resolves the
-existing FakeIP mapping through the direct outbound. The override does not
-weaken the fail-closed route used by other clients.
-
-The runtime maps the authenticated EAP identity from the active IKE SA to its
-current virtual IPv4 address. One identity reported by several SAs collapses to
-a single mapping; one address reported for several identities is dropped, so a
-stale SA cannot lend its policy to the account that now holds that address. Until that mapping exists, the whole inbound pool
-is denied except for DNS on the router. Dynamic allow entries expire unless the
-health watcher refreshes them, so a disconnected address cannot retain another
-user's policy when the pool reuses it. Traffic between client addresses in the
-inbound pool remains isolated. The underlying firewall opens only the union
-required by global defaults and explicit user overrides; the app-owned nftables
-table then narrows access per virtual address.
-
-Raw strongSwan profile overrides are validated, installed atomically and rolled
-back when loading fails. Per-user policies remain stored but are not enforced
-while a custom inbound profile is active. Credentials remain managed
-separately.
+## Status overview widget
 
 The LuCI Status Overview include combines the lightweight, read-only
 `ikev2-manager widget-status` summary with `swanmon list-sas`. It reports
-outbound SA state, accumulated `ipsec-out` interface traffic, PBR/domain-routing
-and fail-closed state, inbound-server readiness and active inbound sessions.
-Detailed client rows are rendered only for established inbound SAs that have an
-installed CHILD_SA, so configured but offline users and incomplete handshakes
-do not consume dashboard space. The widget does not mutate runtime state.
+outbound SA state, live exit IP and country (`exit_ip` / `exit_loc`),
+accumulated `ipsec-out` interface traffic, Split vs. Global except Iran mode,
+PBR/domain-routing and fail-closed state, and an explicit amber **Paused** state
+when tunnel routing is paused. The widget does not mutate runtime state.
+(Retired inbound server and VPN user policies from versions prior to `1.13.5`
+are archived privately on upgrade by `ikev2-client-migrate` and are no longer
+configured or rendered.)

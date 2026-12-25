@@ -3,7 +3,8 @@
 'use strict';
 'require view';
 'require fs';
-'require ikev2-manager.shared-v25 as common';
+'require poll';
+'require ikev2-manager.shared-v26 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -110,7 +111,12 @@ function parseClients(stdout) {
 	return (stdout || '').replace(/\r/g, '').split('\n').map(function(line) {
 		var fields = line.split('\t');
 		if (!fields[0]) return null;
-		return { addr: fields[0], name: fields[1] || '', mac: fields[2] || '' };
+		return {
+			addr: fields[0],
+			name: fields[1] || '',
+			mac: fields[2] || '',
+			isStatic: fields[3] === '1'
+		};
 	}).filter(Boolean);
 }
 
@@ -318,29 +324,46 @@ return view.extend({
 			timeoutMessage: _('The operation continues in the background. You can use the button again.'),
 			onSuccess: function(st) {
 				if (st && st.state !== 'timeout') {
-					return common.execChecked(devicesHelper, [ 'dump' ],
-						_('Could not refresh device rules')).then(function(response) {
-					(self.deviceRefreshers || []).forEach(function(refresh) {
-						refresh(response.stdout || '');
-					});
+					return Promise.all([
+						common.execChecked(devicesHelper, [ 'dump' ],
+							_('Could not refresh device rules')),
+						L.resolveDefault(fs.exec(devicesHelper, [ 'clients' ]), { stdout: '' }),
+						L.resolveDefault(fs.exec('/usr/libexec/ikev2-device-routing', [ 'stats' ]), { stdout: '' })
+					]).then(function(responses) {
+						(self.deviceRefreshers || []).forEach(function(refresh) {
+							refresh(responses[0].stdout || '', responses[1].stdout || '', responses[2].stdout || '');
+						});
 						if (onSaved)
-							onSaved(response.stdout || '');
+							onSaved(responses[0].stdout || '');
 					});
 				}
 			}
 		});
 	},
 
-	// Keep routing and independent PBR, DNS and DPI opt-outs in one compact row.
+	// Keep routing and independent PBR, DNS and optional Zapret opt-outs in one compact row.
 	renderDevicePolicies: function(dumpStdout, clientsStdout, statsStdout) {
 		var self = this;
+		var showZapret = !!this.zapretInstalled;
 		var clients = parseClients(clientsStdout);
 		var clientsByAddr = {};
-		clients.forEach(function(client) { clientsByAddr[client.addr] = client; });
+		function indexClients(nextStdout) {
+			if (nextStdout != null)
+				clients = parseClients(nextStdout);
+			clientsByAddr = {};
+			clients.forEach(function(client) { clientsByAddr[client.addr] = client; });
+		}
+		indexClients(null);
 		var stats = parseDeviceStats(statsStdout);
+		var trafficCells = {};
 		var list = E('div', { 'class': 'ikev2-device-policy-scroll' }, []);
 		var result = common.inlineResult();
 		var lastDump = dumpStdout;
+
+		function formatTraffic(hit) {
+			return common.formatBytes(Number((hit && hit.bytes) || 0)) + ', ' +
+				_('%d packets').format(Number((hit && hit.packets) || 0));
+		}
 
 		function policyCheck(entry, field, title, checks) {
 			var checked = field === 'pbr' ? entry.mode === 'exclude' : entry[field] === '1';
@@ -355,10 +378,11 @@ return view.extend({
 			}, [ control, E('span', {}) ]);
 			checks[field] = control;
 			control.addEventListener('change', function() {
+				var dpiVal = checks.dpi ? (checks.dpi.checked ? '1' : '0') : (entry.dpi === '1' ? '1' : '0');
 				var values = [ 'set-exclusions', entry.addr,
 					checks.pbr.checked ? '1' : '0',
 					checks.dns.checked ? '1' : '0',
-					checks.dpi.checked ? '1' : '0' ];
+					dpiVal ];
 				Object.keys(checks).forEach(function(key) { checks[key].disabled = true; });
 				self.deviceAction(values, null, result).then(function(status) {
 					if (!status)
@@ -368,8 +392,13 @@ return view.extend({
 			return node;
 		}
 
-		function refreshList(stdout) {
+		function refreshList(stdout, nextClients, nextStats) {
 			lastDump = stdout;
+			if (nextClients)
+				indexClients(nextClients);
+			if (nextStats)
+				stats = parseDeviceStats(nextStats);
+			trafficCells = {};
 			var entries = parseDeviceDump(stdout).filter(function(entry) {
 				return entry.mode === 'fullroute' || entry.mode === 'exclude' ||
 					entry.dns === '1' || entry.dpi === '1';
@@ -378,25 +407,55 @@ return view.extend({
 				list.replaceChildren(E('div', { 'class': 'ikev2-empty' }, [
 					E('strong', {}, [ _('No device rules') ]),
 					E('div', { 'class': 'cbi-section-descr' }, [
-						_('All devices use the default PBR, DNS and Zapret policies.') ])
+						showZapret ?
+							_('All devices use the default PBR, DNS and Zapret policies.') :
+							_('All devices use the default PBR and DNS policies.') ])
 				]));
 				return;
 			}
 
+			var rowCls = 'ikev2-device-policy-row' + (showZapret ? '' : ' no-zapret');
+			var headCols = [
+				E('span', {}, [ _('Device / IP') ]),
+				E('span', {}, [ _('Type') ]),
+				E('span', {}, [ 'PBR' ]),
+				E('span', {}, [ 'DNS' ])
+			];
+			if (showZapret)
+				headCols.push(E('span', {}, [ 'Zapret' ]));
+			headCols.push(E('span', {}, [ _('Matched traffic') ]), E('span', {}));
+
 			list.replaceChildren(E('div', { 'class': 'ikev2-device-policy-table' }, [
-				E('div', { 'class': 'ikev2-device-policy-row head' }, [
-					E('span', {}, [ _('Device / IP') ]),
-					E('span', {}, [ _('Type') ]),
-					E('span', {}, [ 'PBR' ]),
-					E('span', {}, [ 'DNS' ]),
-					E('span', {}, [ 'Zapret' ]),
-					E('span', {}, [ _('Matched traffic') ]),
-					E('span', {})
-				])
+				E('div', { 'class': rowCls + ' head' }, headCols)
 			].concat(entries.map(function(entry) {
 				var included = entry.mode === 'fullroute';
 				var client = clientsByAddr[entry.addr];
-				var hit = stats[(included ? 'fullroute' : 'exclude') + ':' + entry.addr] || {};
+				var statKey = (included ? 'fullroute' : 'exclude') + ':' + entry.addr;
+				var hit = stats[statKey] || {};
+				var modeToggle = E('button', {
+					'type': 'button',
+					'class': 'ikev2-inline-chip-btn ' + (included ? 'good' : 'warn'),
+					'title': included ?
+						_('Switch to Exclusion') : _('Switch to Inclusion (all traffic through VPN)')
+				}, [ included ? _('Inclusion') : _('Exclusion') ]);
+				modeToggle.addEventListener('click', function() {
+					var args = included ?
+						[ 'set-exclusions', entry.addr, '1', '0', '0' ] :
+						[ 'set-included', entry.addr ];
+					self.deviceAction(args, modeToggle, result);
+				});
+				var pinButton = '';
+				if (client && client.mac && !client.isStatic) {
+					pinButton = E('button', {
+						'type': 'button',
+						'class': 'ikev2-inline-chip-btn',
+						'title': _('Dynamic DHCP lease. Click to pin this IP to %s.').format(client.mac)
+					}, [ _('Pin IP') ]);
+					pinButton.addEventListener('click', function() {
+						self.deviceAction([ 'pin-lease', entry.addr, client.mac, client.name || '' ],
+							pinButton, result);
+					});
+				}
 				var remove = E('button', {
 					'class': 'cbi-button cbi-button-remove ikev2-square-action',
 					'type': 'button',
@@ -406,30 +465,48 @@ return view.extend({
 				remove.addEventListener('click', function() {
 					self.deviceAction([ 'clear-policy', entry.addr ], remove, result);
 				});
+				var trafficNode = E('span', { 'class': 'ikev2-device-policy-traffic' }, [
+					formatTraffic(hit)
+				]);
+				trafficCells[statKey] = trafficNode;
 				var checks = {};
-				return E('div', { 'class': 'ikev2-device-policy-row' }, [
+				var cols = [
 					E('span', { 'class': 'ikev2-device-policy-name' }, [
 						client && client.name ? E('strong', {}, [ client.name ]) : '',
-						E('code', {}, [ entry.addr ])
+						E('span', { 'class': 'ikev2-device-policy-meta' }, [
+							E('code', {}, [ entry.addr ]),
+							pinButton
+						])
 					]),
-					E('span', {}, [ common.pill(included ? _('Inclusion') : _('Exclusion'),
-						included ? 'good' : 'warn') ]),
+					E('span', {}, [ modeToggle ]),
 					included ? E('span', { 'class': 'ikev2-policy-na' }, [ '—' ]) :
 						policyCheck(entry, 'pbr', _('Exclude from project PBR'), checks),
 					included ? E('span', { 'class': 'ikev2-policy-na' }, [ '—' ]) :
-						policyCheck(entry, 'dns', _('Use the device DNS without interception'), checks),
-					included ? E('span', { 'class': 'ikev2-policy-na' }, [ '—' ]) :
-						policyCheck(entry, 'dpi', _('Bypass Zapret processing'), checks),
-					E('span', { 'class': 'ikev2-device-policy-traffic' }, [
-						common.formatBytes(Number(hit.bytes || 0)) + ', ' +
-						_('%d packets').format(Number(hit.packets || 0)) ]),
-					remove
-				]);
+						policyCheck(entry, 'dns', _('Use the device DNS without interception'), checks)
+				];
+				if (showZapret) {
+					cols.push(included ? E('span', { 'class': 'ikev2-policy-na' }, [ '—' ]) :
+						policyCheck(entry, 'dpi', _('Bypass Zapret processing'), checks));
+				}
+				cols.push(trafficNode, remove);
+				return E('div', { 'class': rowCls }, cols);
 			}))));
 		}
 
 		refreshList(dumpStdout);
 		(this.deviceRefreshers || (this.deviceRefreshers = [])).push(refreshList);
+
+		poll.add(function() {
+			if (document.hidden || !Object.keys(trafficCells).length)
+				return Promise.resolve();
+			return L.resolveDefault(fs.exec('/usr/libexec/ikev2-device-routing', [ 'stats' ]), { stdout: '' })
+				.then(function(res) {
+					stats = parseDeviceStats((res && res.stdout) || '');
+					Object.keys(trafficCells).forEach(function(key) {
+						trafficCells[key].textContent = formatTraffic(stats[key]);
+					});
+				});
+		}, 5);
 
 		var choices = clients.map(function(client) {
 			return {
@@ -440,6 +517,30 @@ return view.extend({
 		});
 		var addr = common.choiceWithCustom(choices.length ? choices[0].value : '',
 			choices, { placeholder: '192.168.2.55' });
+		var clientFilter = '';
+		if (clients.length > 6) {
+			clientFilter = E('input', {
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'placeholder': _('Filter connected devices'),
+				'aria-label': _('Filter connected devices'),
+				'style': 'margin-bottom:8px;width:100%'
+			});
+			clientFilter.addEventListener('input', function() {
+				var q = (clientFilter.value || '').trim().toLowerCase();
+				var firstVisible = null;
+				for (var i = 0; i < addr.select.options.length; i++) {
+					var opt = addr.select.options[i];
+					var keep = !q || opt.value === '__ikev2_custom__' ||
+						(opt.textContent || '').toLowerCase().indexOf(q) >= 0;
+					opt.hidden = !keep;
+					if (keep && !firstVisible && opt.value !== '__ikev2_custom__')
+						firstVisible = opt.value;
+				}
+				if (q && firstVisible)
+					addr.setValue(firstVisible);
+			});
+		}
 		var type = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'exclude' }, [ _('Exclusion') ]),
 			E('option', { 'value': 'include' }, [ _('Include — all traffic through VPN') ])
@@ -463,7 +564,7 @@ return view.extend({
 		return E('div', {}, [
 			list,
 			E('div', { 'class': 'ikev2-inline-form', 'style': 'margin-top:16px' }, [
-				E('div', { 'class': 'ikev2-device-picker' }, [ addr.node ]),
+				E('div', { 'class': 'ikev2-device-picker' }, [ clientFilter, addr.node ]),
 				type, result.node, add
 			])
 		]);
@@ -477,6 +578,7 @@ return view.extend({
 		var netList = parseNetworks(data[2].stdout);
 		var depRows = checkRows(doctor);
 		var ready = dependenciesReady(doctor);
+		this.zapretInstalled = value.zapret_installed === '1';
 
 		var enabled = input('checkbox', value.configured);
 		var dnsEnforce = input('checkbox', value.dns_enforce);
@@ -491,11 +593,19 @@ return view.extend({
 		// deleted, only the three things that put traffic into the tunnel stop.
 		var routingPaused = value.routing_paused === '1';
 		var pauseRouting = E('button', {
-			'class': 'cbi-button ' + (routingPaused ? 'cbi-button-positive' : 'cbi-button-action')
+			'class': 'cbi-button cbi-button-action',
+			'type': 'button'
 		}, [ routingPaused ? _('Resume tunnel routing') : _('Pause tunnel routing') ]);
 		var pauseResult = common.inlineResult();
 		var pausePill = common.pill(routingPaused ? _('Paused') : _('Routing active'),
 			routingPaused ? 'warn' : 'good');
+		var pauseSection = common.section(_('Tunnel routing'),
+			routingPaused ?
+				_('Routing is paused. Selected destinations leave through WAN without fail-closed protection.') :
+				_('Pause sends selected traffic over WAN and temporarily disables fail-closed protection.'),
+			E('div', { 'class': 'ikev2-actions' }, [ pauseResult.node, pauseRouting ]),
+			pausePill);
+		var pauseDescription = pauseSection.querySelector('.ikev2-section-head p');
 		var domainRuntime = domainRuntimeStatus(value);
 		var headerPill = common.pill('', 'neutral');
 		// Which build is installed, next to the state it produced.
@@ -517,6 +627,7 @@ return view.extend({
 		function updateSetupState() {
 			ready = dependenciesReady(doctor);
 			var known = dependenciesKnown(doctor);
+			routingPaused = value.routing_paused === '1';
 			domainRuntime = domainRuntimeStatus(value);
 			enabled.checked = value.configured === '1';
 			// Disabling must always remain available for an already managed router,
@@ -537,6 +648,16 @@ return view.extend({
 			common.setPill(headerPill,
 				value.configured === '1' ? _('Configured') : _('Not configured'),
 				value.configured === '1' ? 'good' : 'warn');
+			common.setPill(pausePill,
+				routingPaused ? _('Paused') : _('Routing active'),
+				routingPaused ? 'warn' : 'good');
+			pauseRouting.textContent = routingPaused ?
+				_('Resume tunnel routing') : _('Pause tunnel routing');
+			if (pauseDescription) {
+				pauseDescription.textContent = routingPaused ?
+					_('Routing is paused. Selected destinations leave through WAN without fail-closed protection.') :
+					_('Pause sends selected traffic over WAN and temporarily disables fail-closed protection.');
+			}
 			domainDetail.textContent = domainRuntime.detail;
 			common.setPill(domainPill, domainRuntime.label, domainRuntime.tone);
 			common.setPill(depsPill,
@@ -617,11 +738,27 @@ return view.extend({
 		});
 
 		pauseRouting.addEventListener('click', function() {
-			var verb = routingPaused ? 'routing-resume-async' : 'routing-pause-async';
-			return runDepsJob(pauseRouting, verb, pauseResult,
-				routingPaused ? _('Tunnel routing resumed.') :
+			var wasPaused = routingPaused;
+			var verb = wasPaused ? 'routing-resume-async' : 'routing-pause-async';
+			return common.runJob({
+				button: pauseRouting,
+				result: pauseResult,
+				busy: wasPaused ? _('Resuming tunnel routing...') : _('Pausing tunnel routing...'),
+				success: wasPaused ?
+					_('Tunnel routing resumed.') :
 					_('Tunnel routing paused; selected traffic uses WAN.'),
-				true);
+				failure: _('Operation failed'),
+				startPath: helper,
+				startArgs: [ verb ],
+				statusPath: helper,
+				statusArgs: [ 'action-status' ],
+				timeout: 150000,
+				timeoutMessage: _('The operation continues in the background. You can use the button again.'),
+				onSuccess: function(st) {
+					if (st && st.state !== 'timeout')
+						return refreshSetupState();
+				}
+			});
 		});
 
 		removeDeps.addEventListener('click', function() {
@@ -629,6 +766,86 @@ return view.extend({
 				return;
 			runDepsJob(removeDeps, 'remove-deps', depsResult,
 				_('Application reset completed.'), refreshSetupState);
+		});
+
+		var backupResult = common.inlineResult();
+		var backupExport = E('button', {
+			'class': 'cbi-button cbi-button-action',
+			'type': 'button'
+		}, [ _('Export backup') ]);
+		var backupFile = E('input', {
+			'type': 'file',
+			'accept': '.txt,.uci,.conf',
+			'style': 'display:none'
+		});
+		var backupImport = E('button', {
+			'class': 'cbi-button cbi-button-action',
+			'type': 'button'
+		}, [ _('Restore backup') ]);
+		backupExport.addEventListener('click', function() {
+			return common.runAction({
+				button: backupExport,
+				result: backupResult,
+				busy: _('Exporting...'),
+				failure: _('Export failed'),
+				run: function() {
+					return common.execChecked(helper, [ 'config-export' ], _('Export failed'))
+						.then(function(response) {
+							var text = (response && response.stdout) || '';
+							if (!text.trim())
+								throw new Error(_('Backup data is empty'));
+							var blob = new Blob([ text ], { type: 'text/plain;charset=utf-8' });
+							var url = URL.createObjectURL(blob);
+							var link = E('a', { 'href': url, 'download': 'ikevwrt-backup.txt' });
+							document.body.appendChild(link);
+							link.click();
+							link.remove();
+							window.setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+							backupResult.ok(_('Backup downloaded (credentials excluded).'));
+						});
+				}
+			});
+		});
+		backupImport.addEventListener('click', function() { backupFile.click(); });
+		backupFile.addEventListener('change', function() {
+			var file = backupFile.files && backupFile.files[0];
+			backupFile.value = '';
+			if (!file)
+				return;
+			if (!file.size || file.size > 524288) {
+				backupResult.err(_('Backup file must be 512 KiB or smaller.'));
+				return;
+			}
+			if (!window.confirm(_('Restore settings from this backup? Existing routing, device, and domain rules will be replaced.')))
+				return;
+			return new Promise(function(resolve, reject) {
+				var reader = new FileReader();
+				reader.onload = function() { resolve(reader.result); };
+				reader.onerror = function() { reject(reader.error || new Error(_('Unable to read backup file'))); };
+				reader.readAsText(file);
+			}).then(function(content) {
+				var token = common.inputToken();
+				return fs.write('/tmp/ikev2-manager-backup-' + token + '.in', content, 384).then(function() {
+					return common.runJob({
+						button: backupImport,
+						result: backupResult,
+						busy: _('Restoring backup...'),
+						success: _('Backup restored.'),
+						failure: _('Restore failed'),
+						startPath: helper,
+						startArgs: [ 'config-import-async', token ],
+						statusPath: helper,
+						statusArgs: [ 'action-status' ],
+						timeout: 180000,
+						onSuccess: function(st) {
+							if (st && st.state !== 'timeout')
+								return refreshSetupState();
+						}
+					});
+				});
+			}).catch(function(error) {
+				backupResult.err(common.errorMessage(error, _('Restore failed')));
+			});
 		});
 
 		updateSetupState();
@@ -665,12 +882,7 @@ return view.extend({
 						domainPill
 					])
 				]),
-				common.section(_('Tunnel routing'),
-					routingPaused ?
-						_('Routing is paused. Selected destinations leave through WAN without fail-closed protection.') :
-						_('Pause sends selected traffic over WAN and temporarily disables fail-closed protection.'),
-					E('div', { 'class': 'ikev2-actions' }, [ pauseResult.node, pauseRouting ]),
-					pausePill),
+				pauseSection,
 				common.section(_('Runtime dependencies'),
 					'',
 					E('div', {}, [
@@ -695,7 +907,9 @@ return view.extend({
 						])
 					])),
 				common.section(_('Device rules'),
-					_('Exclusions can bypass PBR, DNS interception and Zapret independently.'),
+					this.zapretInstalled ?
+						_('Exclusions can bypass PBR, DNS interception and Zapret independently.') :
+						_('Exclusions can bypass PBR and DNS interception independently.'),
 					self.renderDevicePolicies(data[3].stdout, data[4].stdout, data[5].stdout)),
 				common.section(_('DNS policy'),
 					null,
@@ -714,10 +928,24 @@ return view.extend({
 							]),
 							common.pill(
 								value.ipv6_failfast === 'active' ? _('Active') :
-									(value.ipv6_failfast === 'na' ? _('IPv6 WAN present') : _('Off')),
+									(value.ipv6_failfast === 'na' ? _('Not needed') : _('Off')),
 								value.ipv6_failfast === 'active' ? 'good' : 'neutral')
 						])
 					])),
+				E('details', { 'class': 'ikev2-dns-disclosure' }, [
+					E('summary', {}, [ _('Backup and restore') ]),
+					E('div', { 'class': 'ikev2-dns-disclosure-body' }, [
+						E('p', { 'class': 'ikev2-panel-note' }, [
+							_('Export settings, device rules, and custom lists without VPN credentials or private keys.')
+						]),
+						E('div', { 'class': 'ikev2-actions' }, [
+							backupExport,
+							backupImport,
+							backupFile,
+							backupResult.node
+						])
+					])
+				]),
 				E('div', { 'class': 'ikev2-actions end ikev2-save-bar' }, [
 					applyResult.node,
 					save

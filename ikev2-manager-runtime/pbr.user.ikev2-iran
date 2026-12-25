@@ -8,18 +8,36 @@
 iran_dir="${IKEV2_IRAN_DIR:-/etc/ikev2-manager}"
 [ -s "$iran_dir/iran-domains.txt" ] && [ -f "$iran_dir/iran-cidrs.txt" ] || return 1
 iran_dnsmasq="${packageDnsmasqFile:-/var/run/pbr.dnsmasq}"
+iran_wan="$(uci -q get ikev2-manager.globals.wan_interface 2>/dev/null || echo wan)"
+case "$iran_wan" in '' | *[!A-Za-z0-9_]*) iran_wan=wan ;; esac
+iran_ipv6="$(uci -q get pbr.config.ipv6_enabled 2>/dev/null || echo 0)"
+[ "$iran_ipv6" = 1 ] || iran_ipv6=0
+iran_engine="$(uci -q get ikev2-manager.domains.engine 2>/dev/null || echo nftset)"
+iran_mode="$(uci -q get ikev2-manager.domains.routing_mode 2>/dev/null || echo split)"
 
-# PBR's user destination sets are tested before ordinary policy sets. Dnsmasq
-# inserts resolved A and AAAA addresses as queries arrive.
-awk '{ printf "nftset=/%s/4#inet#fw4#pbr_wan_4_dst_ip_user,6#inet#fw4#pbr_wan_6_dst_ip_user\n", $0 }' \
-	"$iran_dir/iran-domains.txt" >> "$iran_dnsmasq" || return 1
+# In split FakeIP mode, sing-box already classifies Iran-direct domains via its
+# local ruleset; writing 57k dnsmasq nftset lines wastes RAM and startup time.
+# Standard mode and Global mode still populate PBR's WAN user set via dnsmasq so
+# resolved Iranian IPs outside the static CIDR bundle stay on WAN.
+if [ "$iran_engine" != fakeip ] || [ "$iran_mode" = global ]; then
+	if [ "$iran_ipv6" = 1 ]; then
+		awk -v w="$iran_wan" '{ printf "nftset=/%s/4#inet#fw4#pbr_%s_4_dst_ip_user,6#inet#fw4#pbr_%s_6_dst_ip_user\n", $0, w, w }' \
+			"$iran_dir/iran-domains.txt" >> "$iran_dnsmasq" || return 1
+	else
+		awk -v w="$iran_wan" '{ printf "nftset=/%s/4#inet#fw4#pbr_%s_4_dst_ip_user\n", $0, w }' \
+			"$iran_dir/iran-domains.txt" >> "$iran_dnsmasq" || return 1
+	fi
+fi
 
+# OpenWrt PBR overrides `nft()` inside user includes to capture single ruleset
+# lines into its atomic nftables file; `nft -f` emits invalid `-f <path>` syntax.
+# Emit 200-entry batches through `nft` directly so both 24.10 and 25.12 PBR load
+# every CIDR atomically in one transaction without temp files.
 if [ -s "$iran_dir/iran-cidrs.txt" ]; then
-	iran_nft_batch="$(mktemp /tmp/ikev2-iran-cidrs.XXXXXX)" || return 1
-	awk '
+	iran_cidr_batches="$(awk -v v6="$iran_ipv6" '
 		function flush(fam) {
 			if (count[fam] > 0) {
-				printf "add element inet fw4 pbr_wan_%s_dst_ip_user { %s }\n", fam, buf[fam]
+				printf "%s\t%s\n", fam, buf[fam]
 				buf[fam] = ""
 				count[fam] = 0
 			}
@@ -27,42 +45,88 @@ if [ -s "$iran_dir/iran-cidrs.txt" ]; then
 		/^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
 		{
 			sub(/\r$/, "")
-			fam = (index($0, ":") > 0) ? "6" : "4"
+			if (index($0, ":") > 0) {
+				if (v6 != 1) next
+				fam = "6"
+			} else {
+				fam = "4"
+			}
 			buf[fam] = (count[fam] > 0 ? buf[fam] ", " : "") $0
 			if (++count[fam] >= 200) flush(fam)
 		}
-		END { flush("4"); flush("6") }
-	' "$iran_dir/iran-cidrs.txt" >"$iran_nft_batch" || {
-		rm -f "$iran_nft_batch"
-		return 1
-	}
-	if [ -s "$iran_nft_batch" ]; then
-		if ! nft -f "$iran_nft_batch"; then
-			rm -f "$iran_nft_batch"
-			return 1
-		fi
+		END { flush("4"); if (v6 == 1) flush("6") }
+	' "$iran_dir/iran-cidrs.txt")" || return 1
+	if [ -n "$iran_cidr_batches" ]; then
+		iran_nl='
+'
+		iran_old_ifs="$IFS"
+		iran_glob=0
+		case $- in *f*) iran_glob=1 ;; esac
+		set -f
+		IFS="$iran_nl"
+		for iran_line in $iran_cidr_batches; do
+			IFS="$iran_old_ifs"
+			iran_fam="${iran_line%%	*}"
+			iran_elems="${iran_line#*	}"
+			[ -n "$iran_elems" ] || continue
+			if ! nft add element inet fw4 "pbr_${iran_wan}_${iran_fam}_dst_ip_user" "{ $iran_elems }"; then
+				[ "$iran_glob" = 1 ] || set +f
+				unset iran_cidr_batches iran_line iran_fam iran_elems iran_nl iran_old_ifs iran_glob
+				return 1
+			fi
+		done
+		IFS="$iran_old_ifs"
+		[ "$iran_glob" = 1 ] || set +f
+		unset iran_cidr_batches iran_line iran_fam iran_elems iran_nl iran_old_ifs iran_glob
 	fi
-	rm -f "$iran_nft_batch"
 fi
 
-# Device full-route marks otherwise hit PBR's early return before its WAN sets.
-iran_ike_rule="$(ip -4 rule show | awk '
+# Device full-route and Global-VPN marks otherwise hit PBR's early return before
+# its WAN user sets. Insert an explicit priority rule ahead of that return.
+iran_ip_rules="$(ip -4 rule show)"
+iran_ike_rule="$(printf '%s\n' "$iran_ip_rules" | awk '
 	/lookup pbr_ikev2out([[:space:]]|$)/ {
 		for (i=1; i<=NF; i++) if ($i == "fwmark") { print $(i+1); exit }
 	}')"
 printf '%s\n' "$iran_ike_rule" | grep -Eq '^0x[0-9a-fA-F]+/0x[0-9a-fA-F]+$' || {
 	echo 'Iran direct routing cannot determine the outbound VPN mark' >&2
+	unset iran_ip_rules iran_ike_rule
 	return 1
 }
-[ -s "${nftTempFile:-}" ] || return 1
-iran_wan_chain="$(awk '
-	$1 == "add" && $2 == "rule" && $3 == "inet" && $4 == "fw4" &&
-	$5 == "pbr_prerouting" && $6 == "ip" && $7 == "daddr" &&
-	$8 == "@pbr_wan_4_dst_ip_user" && $9 == "goto" { print $10; exit }
-	' "$nftTempFile")"
-printf '%s\n' "$iran_wan_chain" | grep -Eq '^pbr_mark_0x[0-9a-fA-F]+$' || return 1
-nft insert rule inet fw4 pbr_prerouting \
-	meta mark \& "${iran_ike_rule#*/}" == "${iran_ike_rule%/*}" \
-	ip daddr @pbr_wan_4_dst_ip_user counter goto "$iran_wan_chain" \
-	comment '"ikev2-iran:priority"' || return 1
+if [ -n "${nftTempFile:-}" ]; then
+	[ -s "$nftTempFile" ] || return 1
+	iran_wan_chain="$(awk -v set="@pbr_${iran_wan}_4_dst_ip_user" '
+		$1 == "add" && $2 == "rule" && $3 == "inet" && $4 == "fw4" &&
+		$5 == "pbr_prerouting" && $6 == "ip" && $7 == "daddr" &&
+		$8 == set && $9 == "goto" { print $10; exit }
+		' "$nftTempFile")"
+	printf '%s\n' "$iran_wan_chain" | grep -Eq '^pbr_mark_0x[0-9a-fA-F]+$' || return 1
+	nft insert rule inet fw4 pbr_prerouting \
+		meta mark \& "${iran_ike_rule#*/}" == "${iran_ike_rule%/*}" \
+		ip daddr "@pbr_${iran_wan}_4_dst_ip_user" counter goto "$iran_wan_chain" \
+		comment '"ikev2-iran:priority"' || return 1
+else
+	# OpenWrt 25.12 ucode PBR does not export nftTempFile to shell user includes;
+	# derive the WAN fwmark directly from ip rule and remark in-place.
+	iran_wan_rule="$(printf '%s\n' "$iran_ip_rules" | awk -v tbl="pbr_${iran_wan}" '
+		$0 ~ ("lookup " tbl "([[:space:]]|$)") {
+			for (i=1; i<=NF; i++) if ($i == "fwmark") { print $(i+1); exit }
+		}')"
+	printf '%s\n' "$iran_wan_rule" | grep -Eq '^0x[0-9a-fA-F]+/0x[0-9a-fA-F]+$' || {
+		echo 'Iran direct routing cannot determine the WAN mark' >&2
+		unset iran_ip_rules iran_ike_rule iran_wan_rule
+		return 1
+	}
+	iran_wan_mark="${iran_wan_rule%/*}"
+	iran_wan_mask="${iran_wan_rule#*/}"
+	iran_wan_clear="$(printf '0x%08x' "$((0xffffffff ^ iran_wan_mask))")"
+	nft insert rule inet fw4 pbr_prerouting \
+		meta mark \& "${iran_ike_rule#*/}" == "${iran_ike_rule%/*}" \
+		ip daddr "@pbr_${iran_wan}_4_dst_ip_user" \
+		meta mark set meta mark \& "$iran_wan_clear" \| "$iran_wan_mark" \
+		counter return comment '"ikev2-iran:priority"' || return 1
+fi
+unset iran_dir iran_dnsmasq iran_wan iran_ipv6 iran_engine iran_mode \
+	iran_ip_rules iran_ike_rule iran_wan_chain iran_wan_rule \
+	iran_wan_mark iran_wan_mask iran_wan_clear
 return 0

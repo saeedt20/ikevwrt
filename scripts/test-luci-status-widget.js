@@ -254,6 +254,38 @@ const widget = factory(baseclass, fileApi, common, L, E, translate);
 	assert(unavailable.textContent.includes('Project status is unavailable.'));
 	assert(unavailable.textContent.includes('Connection state is unavailable.'));
 
+	// Paused routing must report Paused instead of Action required / Reliable mode degraded.
+	statusResponse = {
+		stdout: [
+			'health=up',
+			'exit_ip=198.51.100.42',
+			'exit_loc=DE',
+			'configured=1',
+			'routing_paused=1',
+			'routing_mode=global',
+			'pbr=running',
+			'client_enabled=1',
+			'interface_present=1',
+			'interface_bytes_in=10',
+			'interface_bytes_out=20',
+			'killswitch=missing',
+			'domain_engine=fakeip',
+			'domain_service=stopped',
+			'domain_healthy=no'
+		].join('\n') + '\n'
+	};
+	saResponse = {
+		stdout: JSON.stringify({
+			errors: [],
+			data: [ { 'proxy-out': { state: 'ESTABLISHED', established: '60', 'child-sas': { p: { name: 'proxy4', state: 'INSTALLED' } } } } ]
+		})
+	};
+	const paused = widget.render(await widget.load());
+	assert(paused.textContent.includes('Paused'));
+	assert(paused.textContent.includes('198.51.100.42 (DE)'));
+	assert(!paused.textContent.includes('Action required'));
+	assert(!paused.textContent.includes('Reliable mode degraded'));
+
 	console.log('LuCI status widget tests OK');
 })().catch(error => {
 	console.error(error);

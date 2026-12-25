@@ -16,7 +16,7 @@
 		"order": 5,
 		"action": {
 			"type": "view",
-			"path": "ikev2-manager/setup-v16"
+			"path": "ikev2-manager/setup-v17"
 		}
 	},
 	"admin/services/ikev2-manager/client": {
@@ -24,7 +24,7 @@
 		"order": 20,
 		"action": {
 			"type": "view",
-			"path": "ikev2-manager/client-v17"
+			"path": "ikev2-manager/client-v18"
 		}
 	},
 	"admin/services/ikev2-manager/routing": {
@@ -32,7 +32,7 @@
 		"order": 30,
 		"action": {
 			"type": "view",
-			"path": "ikev2-domains/editor-v18"
+			"path": "ikev2-domains/editor-v19"
 		}
 	}
 }

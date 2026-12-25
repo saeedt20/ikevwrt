@@ -19,13 +19,13 @@
   <a href="https://github.com/saeedt20/ikevwrt/releases/latest">Releases</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/OPENWRT25.md#signed-release-apks">Install &amp; keys</a> ·
-  <a href="docs/RELEASE-1.14.0.md">Release notes</a> ·
+  <a href="docs/RELEASE-1.14.1.md">Release notes</a> ·
   <a href="https://github.com/saeedt20/ikevwrt/issues">Issues</a>
 </p>
 
 ---
 
-Connect an OpenWrt router to an IKEv2 VPN provider such as Windscribe and steer traffic by device, domain, or IP network from **Services → IKEv2 Manager**. Everything stays local, fail-closed, and readable across light and dark LuCI themes.
+Connect an OpenWrt router to Windscribe or any custom IKEv2 VPN server and steer traffic by device, domain, or IP network from **Services → IKEv2 Manager**. Everything stays local, fail-closed, IPv4-first, and readable across light and dark LuCI themes.
 
 ![IkevWrt Status widget with synthetic demo data](docs/images/status-widget-demo.jpg)
 
@@ -33,14 +33,14 @@ Connect an OpenWrt router to an IKEv2 VPN provider such as Windscribe and steer 
 
 | Area | What it does |
 | --- | --- |
-| **Outbound IKEv2** | Connects via strongSwan (`swanctl`) with EAP-MSCHAPv2 or certificate auth and a live tunnel summary. |
-| **Windscribe server picker** | Searchable **72-country / 200-server** flag grid with city/server selection that sets both `remote_address` and `remote_id` automatically. |
-| **Iran-direct routing** | Bundles **57,559 domain suffixes** and **2,739 public IPv4/IPv6 networks** from [Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules) (`202612241154`), routed directly over WAN before VPN rules. |
-| **Policy routing** | Per-device inclusions and exclusions (PBR, DNS, Zapret), custom domain and IPv4/CIDR lists, and FakeIP **Reliable mode** via `sing-box` + `nftables`. |
-| **DNS protection** | Cloudflare-only DoH inside the tunnel, optional plain-DNS redirect (`:53`), DoT blocking (`:853`), router DNS upstream controls, and destination DNS segments. |
-| **Fail-closed defaults** | Drops routed destinations instead of leaking them over WAN when the tunnel is down, with an explicit pause switch when you need temporary WAN fallback. |
+| **Outbound IKEv2** | Connects via strongSwan (`swanctl`) with EAP-MSCHAPv2, EAP-TLS, or `pubkey` certificate auth, optional private server CA upload, backup failover servers, opt-in auto-recovery, and live exit IP/cipher diagnostics. |
+| **Windscribe & custom servers** | Searchable **72-country / 200-server** Windscribe flag grid with pinned favorites and per-country latency probes, plus a **Custom server** switch for any IKEv2 gateway. |
+| **Split & Global except Iran** | Choose **Split** (selected domains/IPs via VPN) or **Global except Iran** (all traffic via VPN except bundled Iranian domains and IPv4 networks from [Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules)), with custom additions and `!` exclusions. |
+| **Policy & device routing** | Per-device inclusions and exclusions (PBR, DNS, and Zapret when installed), 1-click static DHCP lease pinning, live traffic counters, FakeIP **Reliable mode** via `sing-box` + `nftables`, and a built-in **Route checker**. |
+| **DNS protection** | Decoupled 4-provider Tunnel DoH (**Cloudflare**, **Google**, **Quad9**, **OpenDNS**), optional plain-DNS redirect (`:53`), DoT blocking (`:853`), router DNS upstream controls, and destination DNS segments. |
+| **Fail-closed & diagnostics** | Drops routed destinations instead of leaking them over WAN when the tunnel is down, with an explicit pause switch, read-only **Self-test**, redacted **Logs**, and credential-free **Backup & Restore**. |
 
-> **Note:** Since v1.13.5, the inbound server and VPN Users views are removed. The optional Services selector and List sources panels stay hidden in Policy Routing while existing service rules and background updates remain preserved.
+> **Note:** Since v1.13.5, the inbound server and VPN Users views are removed. Service presets and list provenance remain accessible inside a collapsed disclosure on **Policy Routing**.
 
 ## Interface previews
 
@@ -83,7 +83,7 @@ All screenshots are rendered directly from the LuCI views using synthetic demo d
 4. Install it via **System → Software → Upload Package… → Install**, or over SSH:
 
 ```sh
-apk add /tmp/luci-app-ikev2-manager-1.14.0.apk
+apk add /tmp/luci-app-ikev2-manager-1.14.1.apk
 ```
 
 Upgrading over an existing installation preserves outbound settings and custom policies; retired inbound data is kept in a private recovery archive on the router. Open **Services → IKEv2 Manager** to finish setup, or see the [user guide](docs/USAGE.md).
@@ -97,13 +97,14 @@ Upgrading over an existing installation preserves outbound settings and custom p
 | [docs/OPENWRT25.md](docs/OPENWRT25.md) | Signed APK setup, SDK build steps, and OpenWrt 25.12 notes |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Diagnostics, troubleshooting, pause/resume, and rollback |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Secret handling, APK scans, and synthetic screenshot policy |
-| [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) | v1.14.0 changelog, install guide, and verification notes |
+| [docs/RELEASE-1.14.1.md](docs/RELEASE-1.14.1.md) | v1.14.1 changelog, bug fixes, new features, and install guide |
+| [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) | v1.14.0 Windscribe picker, Iran CIDR bundle, and UI redesign notes |
 | [docs/RELEASE-1.13.5.md](docs/RELEASE-1.13.5.md) | Prior AX6S hardware validation record |
 | [docs/MAP.md](docs/MAP.md) | Repository layout and module map |
 
 ## Validation and development
 
-The repository ships a full local check suite covering LuCI view contracts, English-only checks, rpcd exec ACLs, BusyBox compatibility, version synchronization, function index checks, Iran-direct priority, DNS rollback, migration tests, and deterministic IPK packaging:
+The repository ships a full local check suite covering LuCI view contracts, English-only checks, rpcd exec ACLs, BusyBox compatibility, version synchronization, function index checks, Iran-direct priority, Global routing mode, DNS rollback, migration tests, and deterministic IPK packaging:
 
 ```sh
 ./scripts/ci-check.sh
@@ -111,12 +112,12 @@ The repository ships a full local check suite covering LuCI view contracts, Engl
 
 Required host tools: Node.js, Python 3, `jq`, and OpenSSL. Signed APK builds additionally require the matching official OpenWrt 25.12.6 SDK; see [build notes](docs/OPENWRT25.md).
 
-Earlier v1.13.5 builds passed AX6S/OpenWrt 25.12.6 smoke checks; v1.14.0 (Windscribe picker, updated Iran CIDR bundle, and UI redesign) is verified by local CI and headless browser renders (not yet flashed to hardware). Reboot and sustained-load testing remain outstanding; see [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) and the [v1.13.5 hardware record](docs/RELEASE-1.13.5.md).
+Earlier v1.13.5 builds passed AX6S/OpenWrt 25.12.6 smoke checks; v1.14.1 is verified by the local CI suite (not yet flashed to hardware). Reboot and sustained-load testing remain outstanding; see [docs/RELEASE-1.14.1.md](docs/RELEASE-1.14.1.md) and the [v1.13.5 hardware record](docs/RELEASE-1.13.5.md).
 
 ## Credits and license
 
 - **Application code:** [MIT License](LICENSE).
 - **Bundled Iranian routing data:** [GPL-3.0](luci-ikev2-domains/iran/LICENSE) from [Chocolate4U/Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules) (see [source notes](luci-ikev2-domains/iran/SOURCE.md)).
-- **UI design direction:** refined using guidance from [heydamir/unslop](https://github.com/heydamir/unslop) (graphite surfaces, hairline borders, single cobalt accent, 4px spacing scale, sentence-case typography).
+- **UI design direction:** refined using guidance from [heydamir/unslop](https://github.com/heydamir/unslop) and [gwevans/skills (`deslop-ui`)](https://github.com/gwevans/skills) (flat graphite surfaces, single primary CTA per view, single cobalt accent, 4px spacing scale, sentence-case typography).
 - **Upstream heritage:** based on [Nikitid/ikev2-openwrt](https://github.com/Nikitid/ikev2-openwrt), with inherited work from [dreamboxone/ikev2-openwrt](https://github.com/dreamboxone/ikev2-openwrt).
 - Maintained by [@saeedt20](https://github.com/saeedt20).

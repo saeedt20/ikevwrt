@@ -3,7 +3,7 @@
 'use strict';
 'require baseclass';
 'require fs';
-'require ikev2-manager.shared-v25 as common';
+'require ikev2-manager.shared-v26 as common';
 
 // Shadow the global _() with the project translator for this module only;
 // see the note in shared.js about not replacing window._.
@@ -98,14 +98,20 @@ function outboundComponent(statusAvailable, status, sasAvailable, sas) {
 	var down = Number(status.interface_bytes_in || 0);
 	var up = Number(status.interface_bytes_out || 0);
 	var counterAge = _('Since ipsec-out was created');
+	var detail = [ _('Online for %s').format(common.formatDuration(outbound.established)) ];
+	if (status.exit_ip) {
+		detail.push(' ', E('code', {}, [
+			status.exit_ip + (status.exit_loc ? ' (' + status.exit_loc + ')' : '')
+		]));
+	}
 	return {
 		issue: false,
 		node: componentCard(_('Outbound tunnel'),
 			{ label: _('Connected'), tone: 'good' },
-			[ _('Online for %s').format(common.formatDuration(outbound.established)) ],
+			detail,
 			interfacePresent ? [
-				traffic('received', down, _('Downloaded') + ' · ' + counterAge),
-				traffic('sent', up, _('Uploaded') + ' · ' + counterAge)
+				traffic('received', down, _('Downloaded (%s)').format(counterAge)),
+				traffic('sent', up, _('Uploaded (%s)').format(counterAge))
 			] : [
 				E('span', {}, [ _('ipsec-out is unavailable') ])
 			])
@@ -116,6 +122,7 @@ function policyComponent(statusAvailable, status) {
 	if (!statusAvailable) {
 		return {
 			issue: true,
+			paused: false,
 			node: componentCard(_('Policy routing'),
 				{ label: _('Unavailable'), tone: 'bad' },
 				[ _('Routing state is unavailable.') ])
@@ -124,9 +131,19 @@ function policyComponent(statusAvailable, status) {
 	if (status.configured !== '1') {
 		return {
 			issue: false,
+			paused: false,
 			node: componentCard(_('Policy routing'),
 				{ label: _('Disabled'), tone: 'neutral' },
 				[ _('Managed routing is disabled.') ])
+		};
+	}
+	if (status.routing_paused === '1') {
+		return {
+			issue: false,
+			paused: true,
+			node: componentCard(_('Policy routing'),
+				{ label: _('Paused'), tone: 'warn' },
+				[ _('Selected traffic uses WAN while routing is paused.') ])
 		};
 	}
 
@@ -135,6 +152,7 @@ function policyComponent(statusAvailable, status) {
 	var fakeIp = status.domain_engine === 'fakeip';
 	var reliable = fakeIp && status.domain_service === 'running' &&
 		status.domain_healthy === 'yes';
+	var globalMode = status.routing_mode === 'global';
 	var state;
 
 	if (!pbrReady)
@@ -149,6 +167,8 @@ function policyComponent(statusAvailable, status) {
 		state = { label: _('Standard mode active'), tone: 'info' };
 
 	var counts = [];
+	if (globalMode)
+		counts.push(_('Global except Iran'));
 	if (Number(status.device_fullroute || 0))
 		counts.push(_('%d full-route rules').format(Number(status.device_fullroute)));
 	if (Number(status.pbr_domains || 0))
@@ -169,6 +189,7 @@ function policyComponent(statusAvailable, status) {
 
 	return {
 		issue: !pbrReady || !failClosed || (fakeIp && !reliable),
+		paused: false,
 		node: componentCard(_('Policy routing'), state,
 			[ counts.join(', ') || _('Device and destination policies') ], [
 			E('span', {}, [
@@ -220,6 +241,12 @@ return baseclass.extend({
 			projectState = {
 				label: _('Not configured'),
 				tone: 'neutral'
+			};
+		}
+		else if (policy.paused) {
+			projectState = {
+				label: _('Paused'),
+				tone: 'warn'
 			};
 		}
 		else if (outbound.issue || policy.issue ||

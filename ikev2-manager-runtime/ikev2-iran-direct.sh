@@ -74,10 +74,8 @@ prepare() {
 	merge_extra "$work"
 }
 
-# The editable list holds both kinds of entry, one per line. It is validated
-# before applying it: an entry
-# that cannot be classified fails the update and names its line, because a typo
-# that is silently dropped looks exactly like a working rule on the page.
+# The editable list holds both additions and `!` exclusions (domains or CIDRs),
+# one per line. Entries are validated before applying so typos fail loudly.
 merge_extra() {
 	work="$1"
 	[ -s "$extra" ] || return 0
@@ -85,13 +83,20 @@ merge_extra() {
 		echo 'The editable Iran list is larger than the supported limit' >&2
 		return 1
 	}
-	awk -v domain_out="$work/extra.domains" -v cidr_out="$work/extra.cidrs" '
+	awk -v domain_out="$work/extra.domains" -v cidr_out="$work/extra.cidrs" \
+	    -v drop_domain="$work/drop.domains" -v drop_cidr="$work/drop.cidrs" '
 		{ sub(/\r$/, ""); sub(/#.*$/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
 		$0 == "" { next }
 		{
 			entry = tolower($0)
+			neg = 0
+			if (substr(entry, 1, 1) == "!") {
+				neg = 1
+				entry = substr(entry, 2)
+				gsub(/^[ \t]+/, "", entry)
+			}
 			if (index(entry, "/") > 0) {
-				print entry > cidr_out
+				print entry > (neg ? drop_cidr : cidr_out)
 				next
 			}
 			if (length(entry) > 253 || entry !~ /^[a-z0-9.-]+$/ ||
@@ -99,12 +104,10 @@ merge_extra() {
 				printf "line %d is neither a domain nor an IP network: %s\n", NR, $0 > "/dev/stderr"
 				exit 1
 			}
-			print entry > domain_out
+			print entry > (neg ? drop_domain : domain_out)
 		}
 	' "$extra" || return 1
 	if [ -s "$work/extra.cidrs" ]; then
-		# Reuse the network validator so the same reserved, private and
-		# documentation ranges are refused here.
 		validate_cidrs "$work/extra.cidrs" "$work/extra.checked" || {
 			echo 'The editable Iran list contains an invalid IP network' >&2
 			return 1
@@ -117,10 +120,28 @@ merge_extra() {
 		sort -u "$work/cidrs" > "$work/cidrs.merged"
 		mv "$work/cidrs.merged" "$work/cidrs"
 	fi
+	if [ -s "$work/drop.cidrs" ]; then
+		validate_cidrs "$work/drop.cidrs" "$work/drop.checked" || {
+			echo 'The editable Iran list contains an invalid excluded IP network' >&2
+			return 1
+		}
+		[ "$(count "$work/drop.cidrs")" = "$(count "$work/drop.checked")" ] || {
+			echo 'The editable Iran list contains a reserved or private excluded IP network' >&2
+			return 1
+		}
+		awk 'NR == FNR { drop[$0] = 1; next } !drop[$0]' \
+			"$work/drop.checked" "$work/cidrs" > "$work/cidrs.filtered"
+		mv "$work/cidrs.filtered" "$work/cidrs"
+	fi
 	if [ -s "$work/extra.domains" ]; then
 		cat "$work/extra.domains" >> "$work/domains"
 		sort -u "$work/domains" > "$work/domains.merged"
 		mv "$work/domains.merged" "$work/domains"
+	fi
+	if [ -s "$work/drop.domains" ]; then
+		awk 'NR == FNR { drop[$0] = 1; next } !drop[$0]' \
+			"$work/drop.domains" "$work/domains" > "$work/domains.filtered"
+		mv "$work/domains.filtered" "$work/domains"
 	fi
 	return 0
 }
@@ -133,7 +154,6 @@ sync_pbr() {
 		return 0
 	fi
 	[ -s "$domains" ] && [ -f "$cidrs" ] || return 1
-	uci set pbr.config.ipv6_enabled='1'
 	uci -q delete pbr.ikev2_iran_include || true
 	uci set pbr.ikev2_iran_include=include
 	uci set pbr.ikev2_iran_include.path='/usr/share/pbr/pbr.user.ikev2-iran'
@@ -142,7 +162,8 @@ sync_pbr() {
 }
 apply() {
 	"${IKEV2_IRAN_PBR_INIT:-/etc/init.d/pbr}" restart >/dev/null 2>&1 || return 1
-	if [ "$(uci -q get ikev2-manager.domains.engine 2>/dev/null || true)" = fakeip ]; then
+	if [ "${IKEV2_IRAN_SKIP_DOMAIN_REFRESH:-0}" != 1 ] &&
+	   [ "$(uci -q get ikev2-manager.domains.engine 2>/dev/null || true)" = fakeip ]; then
 		"${IKEV2_IRAN_DOMAIN_HELPER:-/usr/libexec/ikev2-domain-router}" refresh >/dev/null 2>&1 || return 1
 	fi
 	return 0
@@ -231,9 +252,7 @@ run_async() {
 }
 # The page stages its text under a fixed prefix and passes the token, so the ACL
 # can allow the call without allowing an arbitrary path. The submission is
-# validated before it replaces the stored list: an entry accepted here and
-# rejected later would fail the next scheduled refresh instead of the save the
-# operator is watching.
+# validated before it replaces the stored list.
 write_extra() {
 	token="${1:-}"
 	case "$token" in
@@ -245,8 +264,6 @@ write_extra() {
 	trap 'rm -rf "$work"; rm -f "$input"' EXIT HUP INT TERM
 	: > "$work/domains"
 	: > "$work/cidrs"
-	# merge_extra reads the global, so point it at the candidate for the dry run
-	# and put it back before anything is stored.
 	stored="$extra"
 	extra="$input"
 	if ! merge_extra "$work"; then
@@ -259,6 +276,15 @@ write_extra() {
 	chmod 600 "$extra.new"
 	mv "$extra.new" "$extra"
 	printf 'domains=%s\ncidrs=%s\n' "$(count "$work/domains")" "$(count "$work/cidrs")"
+}
+
+write_extra_apply() {
+	write_extra "${1:-}" >/dev/null
+	if enabled; then
+		schedule update
+	else
+		printf 'applied=0\n'
+	fi
 }
 
 check_lists() {
@@ -278,9 +304,10 @@ case "${1:-}" in
 	disable-async) schedule disable ;;
 	read) [ -f "$extra" ] && cat "$extra" || true ;;
 	write) write_extra "${2:-}" ;;
+	write-apply) write_extra_apply "${2:-}" ;;
 	_run) run_async "$2" "$3" ;;
 	*)
-		echo 'Usage: ikev2-iran-direct status|check-lists|sync|enable|disable|read|write TOKEN' >&2
+		echo 'Usage: ikev2-iran-direct status|check-lists|sync|enable|disable|read|write|write-apply TOKEN' >&2
 		exit 2
 		;;
 esac

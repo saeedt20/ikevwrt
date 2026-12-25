@@ -448,6 +448,12 @@ render_ruleset() {
 		iran_cidrs="${IKEV2_IRAN_DIR:-/etc/ikev2-manager}/iran-cidrs.txt"
 		[ -s "$iran_domains" ] && [ -f "$iran_cidrs" ] ||
 			die 'Iran direct lists are missing'
+		iran_sig_file="${iran_ruleset_file}.sha256"
+		iran_sig="$(sha256sum "$iran_domains" "$iran_cidrs" 2>/dev/null | awk '{ printf "%s ", $1 }')"
+		if [ -s "$iran_ruleset_file" ] && [ -n "$iran_sig" ] &&
+		   [ "$(cat "$iran_sig_file" 2>/dev/null || true)" = "$iran_sig" ]; then
+			return 0
+		fi
 		if ! {
 			printf '{"version":3,"rules":[{"domain_suffix":' &&
 			json_array_file "$iran_domains" &&
@@ -460,6 +466,7 @@ render_ruleset() {
 		fi
 		chmod 600 "${iran_ruleset_file}.new"
 		mv "${iran_ruleset_file}.new" "$iran_ruleset_file"
+		[ -z "$iran_sig" ] || printf '%s\n' "$iran_sig" >"$iran_sig_file"
 	fi
 }
 
@@ -1609,6 +1616,7 @@ schedule() {
 status() {
 	init_config
 	printf 'engine=%s\n' "$(defaultv domains engine nftset)"
+	printf 'routing_mode=%s\n' "$(defaultv domains routing_mode split)"
 	printf 'route_router_traffic=%s\n' "$(defaultv domains route_router_traffic 0)"
 	printf 'log_level=%s\n' "$(defaultv domains log_level warn)"
 	printf 'system_log_size=%s\n' "$(uci -q get 'system.@system[0].log_size' 2>/dev/null || echo 0)"

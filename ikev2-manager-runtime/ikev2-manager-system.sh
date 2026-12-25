@@ -170,12 +170,17 @@ sync_device_runtime() {
 # failure restores their previous configuration and process state. Install the
 # owned nftables table before retiring old generated UCI sections.
 reconcile_upgrade_runtime() {
-	local changed=0 section dns_reconciled=0 runtime_schema=5
+	local changed=0 section dns_reconciled=0 runtime_schema=6
 	[ "$(getv globals configured)" = 1 ] || return 0
 	# A package release may contain only LuCI or documentation changes. Rebuild
 	# active resolver/routing state only when the generated runtime contract was
 	# explicitly advanced, not on every APK replacement.
 	[ "$(defaultv globals runtime_schema 0)" != "$runtime_schema" ] || return 0
+	# Apply the offline Iran snapshot first, deferring sing-box refresh so the
+	# resolver restarts at most once across DNS and Iran updates.
+	if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
+		IKEV2_IRAN_SKIP_DOMAIN_REFRESH=1 "$iran_helper" enable || return 1
+	fi
 	# Runtime flags and per-segment process ownership live outside package files,
 	# so merely replacing the init script is insufficient. Re-apply saved DNS to
 	# disable duplicate optimistic caches, refresh segment fallback groups and
@@ -186,18 +191,12 @@ reconcile_upgrade_runtime() {
 	fi
 	# The package replaces the renderer, not the already generated sing-box
 	# configuration. Refresh an active Reliable-mode runtime transactionally so
-	# a DNS-policy hotfix takes effect immediately after upgrade. The helper
-	# validates the new configuration before cutover and restores the previous
-	# generated files and process if the replacement fails.
+	# DNS and Iran-direct rules take effect immediately after upgrade.
 	if [ "$dns_reconciled" = 0 ] && [ "$(getv domains engine)" = fakeip ] &&
 	   [ -x "$domain_router_helper" ]; then
 		"$domain_router_helper" refresh || return 1
 	fi
 	sync_device_runtime || return 1
-	# Apply the offline snapshot in both routing engines, including saved additions.
-	if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
-		"$iran_helper" enable || return 1
-	fi
 	for section in $(uci show firewall 2>/dev/null |
 		sed -n \
 			-e 's/^firewall\.\(ikev2pbr_dns_[A-Za-z0-9_]*\)=.*/\1/p' \
@@ -3128,6 +3127,14 @@ show_config() {
 	fi
 	printf 'configured=%s\n' "$(getv globals configured)"
 	printf 'routing_paused=%s\n' "$(defaultv domains paused 0)"
+	printf 'routing_mode=%s\n' "$(defaultv domains routing_mode split)"
+	printf 'zapret_installed=%s\n' "$(
+		if [ -x /etc/init.d/zapret ] || [ -x /etc/init.d/zapret2 ]; then
+			echo 1
+		else
+			echo 0
+		fi
+	)"
 	printf 'version=%s\n' \
 		"$(cat /usr/share/ikev2-manager/version 2>/dev/null || echo unknown)"
 	printf 'wan_interface=%s\n' "$(getv globals wan_interface)"
@@ -3148,10 +3155,106 @@ show_config() {
 	if failclosed_ipv6_check >/dev/null 2>&1; then
 		printf 'ipv6_failfast=active\n'
 	elif ip -6 route show default 2>/dev/null | grep -q .; then
-		printf 'ipv6_failfast=missing\n'
+		printf 'ipv6_failfast=na\n'
 	else
 		printf 'ipv6_failfast=off\n'
 	fi
+}
+
+set_routing_mode_impl() {
+	local mode="${1:-}" old
+	case "$mode" in split | global) ;; *) die 'Routing mode must be split or global' ;; esac
+	old="$(defaultv domains routing_mode split)"
+	[ "$old" = "$mode" ] && return 0
+	uci set "$config.domains.routing_mode=$mode" || die 'Unable to save routing mode'
+	uci commit "$config" || die 'Unable to commit routing mode'
+	if [ "$(getv globals configured)" = 1 ] && ! routing_paused; then
+		if ! sync_device_runtime; then
+			uci set "$config.domains.routing_mode=$old" || true
+			uci commit "$config" || true
+			sync_device_runtime >/dev/null 2>&1 || true
+			die 'Unable to apply routing mode; previous mode restored'
+		fi
+		if [ "$(defaultv domains iran_direct 0)" = 1 ] && [ -x /etc/init.d/pbr ]; then
+			/etc/init.d/pbr reload >/dev/null 2>&1 || /etc/init.d/pbr restart >/dev/null 2>&1 || true
+		fi
+	fi
+}
+
+config_export() {
+	printf '# ikevwrt-backup-v1\n'
+	printf '---uci---\n'
+	uci -q export "$config" 2>/dev/null || true
+	printf '---domains-manual---\n'
+	cat /etc/pbr-ikev2-domains.manual.txt 2>/dev/null || true
+	printf '---addresses-manual---\n'
+	cat /etc/pbr-ikev2-addresses.manual.txt 2>/dev/null || true
+	printf '---community-selected---\n'
+	cat /etc/pbr-ikev2-community-selected.txt 2>/dev/null || true
+	printf '---iran-extra---\n'
+	cat /etc/ikev2-manager/iran-extra.txt 2>/dev/null || true
+}
+
+config_import_impl() {
+	local token="$1" input work backup f
+	case "$token" in '' | *[!A-Za-z0-9-]*) die 'Invalid backup token' ;; esac
+	[ "${#token}" -ge 8 ] && [ "${#token}" -le 64 ] || die 'Invalid backup token'
+	input="/tmp/ikev2-manager-backup-$token.in"
+	[ -f "$input" ] && [ ! -L "$input" ] || die 'Backup input is missing'
+	[ "$(wc -c <"$input" | tr -d ' ')" -le 524288 ] || { rm -f "$input"; die 'Backup file exceeds 512 KiB limit'; }
+	work="$(mktemp -d)" || { rm -f "$input"; die 'Unable to stage backup import'; }
+	backup="$(mktemp -d)" || { rm -rf "$work" "$input"; die 'Unable to back up current configuration'; }
+	trap 'rm -rf "$work" "$backup" "$input"' EXIT INT TERM HUP
+	head -n1 "$input" | tr -d '\r' | grep -Fxq '# ikevwrt-backup-v1' ||
+		die 'Unsupported backup format (expected ikevwrt-backup-v1)'
+	: >"$work/uci"
+	: >"$work/domains"
+	: >"$work/addresses"
+	: >"$work/selected"
+	: >"$work/iran"
+	awk -v u="$work/uci" -v d="$work/domains" -v a="$work/addresses" \
+	    -v s="$work/selected" -v ir="$work/iran" '
+		{ sub(/\r$/, "") }
+		NR == 1 { next }
+		$0 == "---uci---" { sec = "u"; next }
+		$0 == "---domains-manual---" { sec = "d"; next }
+		$0 == "---addresses-manual---" { sec = "a"; next }
+		$0 == "---community-selected---" { sec = "s"; next }
+		$0 == "---iran-extra---" { sec = "ir"; next }
+		sec == "u" { print > u }
+		sec == "d" { print > d }
+		sec == "a" { print > a }
+		sec == "s" { print > s }
+		sec == "ir" { print > ir }
+	' "$input" || die 'Unable to parse backup file'
+	[ -s "$work/uci" ] || die 'Backup file contains no UCI settings'
+	grep -Eq "^config (globals|client|dns|domains) " "$work/uci" ||
+		die 'Backup UCI section is invalid'
+	uci -q export "$config" >"$backup/uci" 2>/dev/null || :
+	for f in /etc/pbr-ikev2-domains.manual.txt /etc/pbr-ikev2-addresses.manual.txt \
+		/etc/pbr-ikev2-community-selected.txt /etc/ikev2-manager/iran-extra.txt; do
+		[ ! -f "$f" ] || cp "$f" "$backup/${f##*/}"
+	done
+	if ! uci import "$config" <"$work/uci" || ! uci commit "$config"; then
+		uci import "$config" <"$backup/uci" >/dev/null 2>&1 || true
+		uci commit "$config" >/dev/null 2>&1 || true
+		die 'Backup UCI import failed; previous configuration restored'
+	fi
+	mkdir -p /etc/ikev2-manager
+	cp "$work/domains" /etc/pbr-ikev2-domains.manual.txt.new &&
+		chmod 600 /etc/pbr-ikev2-domains.manual.txt.new &&
+		mv /etc/pbr-ikev2-domains.manual.txt.new /etc/pbr-ikev2-domains.manual.txt
+	cp "$work/addresses" /etc/pbr-ikev2-addresses.manual.txt.new &&
+		chmod 600 /etc/pbr-ikev2-addresses.manual.txt.new &&
+		mv /etc/pbr-ikev2-addresses.manual.txt.new /etc/pbr-ikev2-addresses.manual.txt
+	cp "$work/selected" /etc/pbr-ikev2-community-selected.txt.new &&
+		chmod 600 /etc/pbr-ikev2-community-selected.txt.new &&
+		mv /etc/pbr-ikev2-community-selected.txt.new /etc/pbr-ikev2-community-selected.txt
+	cp "$work/iran" /etc/ikev2-manager/iran-extra.txt.new &&
+		chmod 600 /etc/ikev2-manager/iran-extra.txt.new &&
+		mv /etc/ikev2-manager/iran-extra.txt.new /etc/ikev2-manager/iran-extra.txt
+	rm -rf "$work" "$backup" "$input"
+	trap - EXIT INT TERM HUP
 }
 
 persist_base_config() {
@@ -3430,6 +3533,22 @@ run_action() {
 				action_status "$id" error 'Could not resume tunnel routing; see /tmp/ikev2-system-action.log.'
 			fi
 			;;
+		routing-mode)
+			action_status "$id" running 'Updating default routing mode...'
+			if ( set_routing_mode_impl "$1" ); then
+				action_status "$id" ok 'Default routing mode updated.'
+			else
+				action_status "$id" error 'Could not update routing mode; previous mode restored.'
+			fi
+			;;
+		config-import)
+			action_status "$id" running 'Restoring configuration backup...'
+			if ( config_import_impl "$1" ); then
+				action_status "$id" ok 'Configuration restored. Apply changes to activate.'
+			else
+				action_status "$id" error 'Backup import failed; previous configuration was preserved.'
+			fi
+			;;
 		dns-set)
 			dns_error_file="/tmp/ikev2-dns-action-$id.error"
 			rm -f "$dns_error_file"
@@ -3559,6 +3678,19 @@ case "${1:-}" in
 		[ "$#" -eq 1 ] || die 'Expected no arguments'
 		start_action routing-resume
 		;;
+	routing-mode-async)
+		[ "$#" -eq 2 ] || die 'Expected routing mode: split or global'
+		case "$2" in split | global) ;; *) die 'Routing mode must be split or global' ;; esac
+		start_action routing-mode "$2"
+		;;
+	config-export)
+		[ "$#" -eq 1 ] || die 'Expected no arguments'
+		config_export
+		;;
+	config-import-async)
+		[ "$#" -eq 2 ] || die 'Expected backup input token'
+		start_action config-import "$2"
+		;;
 	dns-set-async)
 		[ -n "$dns_input_file" ] || dns_input_file="$(input_file_for "${2:-}")"
 		dns_set_async
@@ -3677,6 +3809,9 @@ case "${1:-}" in
 			add-override)
 				[ "$#" -eq 3 ] || die 'Expected add-override address mode'
 				;;
+			pin-lease)
+				{ [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || die 'Expected pin-lease address mac [name]'
+				;;
 			set-flag)
 				[ "$#" -eq 4 ] || die 'Expected set-flag address flag value'
 				;;
@@ -3707,6 +3842,6 @@ case "${1:-}" in
 		fi
 		;;
 	*)
-		die 'Usage: ikev2-manager-system {preflight|deps-plan|doctor|doctor-ui|failclosed-check|install-deps|remove-deps|deps-status|get|dns-get|dns-buffer-status|routing-pause-async|routing-resume-async|dns-set-async|set|set-async|apply|strongswan-security|disable|coverage-add|coverage-remove|coverage-async|device-async|action-status}'
+		die 'Usage: ikev2-manager-system {preflight|deps-plan|doctor|doctor-ui|failclosed-check|install-deps|remove-deps|deps-status|get|dns-get|dns-buffer-status|routing-pause-async|routing-resume-async|routing-mode-async|config-export|config-import-async|dns-set-async|set|set-async|apply|strongswan-security|disable|coverage-add|coverage-remove|coverage-async|device-async|action-status}'
 		;;
 esac

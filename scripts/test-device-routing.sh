@@ -318,6 +318,32 @@ if "$helper" sync 2>/dev/null; then
 	exit 1
 fi
 
+# Global VPN mode marks all non-private LAN traffic with the VPN fwmark while
+# keeping excluded devices on WAN and routing FakeIP via the tunnel inbound.
+cat >"$tmp/bin/uci" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'-q get ikev2-manager.globals.configured') echo 1 ;;
+	'-q get ikev2-manager.domains.engine') echo fakeip ;;
+	'-q get ikev2-manager.domains.routing_mode') echo global ;;
+	'-q get ikev2-manager.domains.paused') echo 0 ;;
+	'-q get ikev2-manager.globals.device_schema') echo 2 ;;
+	'-q get ikev2-manager.globals.source_interface') echo lan ;;
+	'-q get ikev2-manager.globals.wan_interface') echo wan ;;
+	'-q get network.lan.device') echo br-lan ;;
+	'-q get network.wan.device') echo eth0 ;;
+	'show ikev2-manager') echo 'ikev2-manager.device_192_168_60_9=device_policy' ;;
+	'-q get ikev2-manager.device_192_168_60_9.address') echo '192.168.60.9' ;;
+	'-q get ikev2-manager.device_192_168_60_9.route_mode') echo 'exclude' ;;
+	*) exit 1 ;;
+esac
+EOF
+chmod 755 "$tmp/bin/uci"
+"$helper" sync
+grep -Fq 'comment "ikev2-device:global-vpn"' "$tmp/rules.nft"
+grep -Fq 'iifname @source_ifaces ip saddr != @exclude_ipv4 ip daddr 198.18.0.0/15 meta l4proto tcp meta mark set 0x00400002 tproxy ip to 127.0.0.1:1604' "$tmp/rules.nft"
+"$helper" check
+
 # nftables lists "!= 0" back as "!= 0x00000000". Verifying only the written form
 # made an installed DPI-restore rule unverifiable, and the doctor then reported
 # the device policy runtime as missing while it was working.
