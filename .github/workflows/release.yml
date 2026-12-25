@@ -61,10 +61,13 @@ jobs:
         run: |
           . ./apk-feed.env
           test -n "$SIGNING_KEY_PEM" || { echo 'Missing IKEVWRT_APK_SIGNING_KEY secret' >&2; exit 1; }
-          umask 077
-          printf '%s\n' "$SIGNING_KEY_PEM" >"$RUNNER_TEMP/ikevwrt-signing.pem"
+          (
+            umask 077
+            printf '%s\n' "$SIGNING_KEY_PEM" >"$RUNNER_TEMP/ikevwrt-signing.pem"
+          )
           unset SIGNING_KEY_PEM
           trap 'rm -f "$RUNNER_TEMP/ikevwrt-signing.pem"' EXIT
+          umask 022
           OPENWRT_APK_SIGNING_KEY="$RUNNER_TEMP/ikevwrt-signing.pem" \
           OPENWRT_SDK_DIR="$PWD/build/${OPENWRT_APK_SDK_ARCHIVE%.tar.zst}" \
             ./scripts/build-apk.sh
