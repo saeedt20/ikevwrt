@@ -104,6 +104,8 @@ chmod 644 "$stage/usr/share/ikev2-manager/version"
 install -m 600 /dev/null "$stage/etc/pbr-ikev2-domains.txt"
 install -m 600 /dev/null "$stage/etc/pbr-ikev2-community-selected.txt"
 
+python3 "$root/scripts/optimize-package-assets.py" "$stage" >/dev/null
+
 # Canonical release control file (built by scripts/build-ipk.sh via pack-ipk.py).
 # Package name and Version come from release.env (single source of truth; B3);
 # field order is preserved so the artifact stays byte-stable across rebuilds.

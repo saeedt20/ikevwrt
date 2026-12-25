@@ -4,7 +4,7 @@
 APKs. Its file SHA-256 is:
 
 ```text
-67d9a98b2527c24269ed688183af18ae2fb8f560292a237822d0cd69e53d24c3
+20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965
 ```
 
 See [one-time router setup](../docs/OPENWRT25.md#signed-release-apks).

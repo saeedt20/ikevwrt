@@ -69,7 +69,7 @@ Download `ikevwrt-release.pem` from the release and copy it to `/tmp` on the
 router. Compare its fingerprint with this record before trusting it:
 
 ```sh
-echo '67d9a98b2527c24269ed688183af18ae2fb8f560292a237822d0cd69e53d24c3  /tmp/ikevwrt-release.pem' | sha256sum -c -
+echo '20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965  /tmp/ikevwrt-release.pem' | sha256sum -c -
 ```
 
 Only if that reports `OK`, install the public key:

@@ -191,6 +191,8 @@ define Package/luci-app-ikev2-manager/install
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-domains
 	$(INSTALL_DATA) ./luci-ikev2-domains/editor.js $(1)/www/luci-static/resources/view/ikev2-domains/editor-v19.js
+
+	python3 ./scripts/optimize-package-assets.py $(1)
 endef
 
 define Package/luci-app-ikev2-manager/postinst

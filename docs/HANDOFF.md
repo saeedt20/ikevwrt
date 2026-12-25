@@ -17,7 +17,7 @@ Status snapshot as of `2026-12-25` for continuing work on `saeedt20/ikevwrt`.
   - Package architecture: **`aarch64_cortex-a53`**
   - Official SDK archive: `openwrt-sdk-25.12.6-mediatek-mt7622_gcc-14.3.0_musl.Linux-x86_64.tar.zst`
   - SDK SHA-256: `1b8dd1f1a8de9820fc6ed859cb1032904afcc8d1e25f5e4ed85fc41ed755e021`
-  - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `67d9a98b2527c24269ed688183af18ae2fb8f560292a237822d0cd69e53d24c3`)
+  - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`)
   - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` exists in repository secrets (never readable outside Actions)
 - **Release workflow (`.github/workflows/release.yml`):**
   - Triggers on both `push: tags: "v*"` and manual `workflow_dispatch` (with `tag` input, e.g. `v1.14.1`) so signed APKs can be built and published from GitHub Actions even if a tag push does not trigger Actions automatically.

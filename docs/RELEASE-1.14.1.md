@@ -41,15 +41,27 @@ IkevWrt `1.14.1` fixes critical PBR, routing-pause, certificate-auth, and IPv4-o
 - **In-place Inclusion ↔ Exclusion toggle, live 5s traffic polling, and client search filter** (shown automatically when more than 6 clients are connected).
 - **Backup & Restore:** Export UCI config and custom domain/IP/Iran lists (excluding VPN credentials and private keys) and restore up to 512 KiB via `config-export` / `config-import-async`.
 
-### UI polish & Release workflow
+### UI polish, APK optimization & Release workflow
 - Applied `gwevans/skills` (`deslop-ui`) across all views: flat borderless inset controls, single primary filled CTA per page, zero `·` separators, badges reserved for status/exceptions, monospace reserved for machine values.
+- Added deterministic build-time optimization (`scripts/optimize-package-assets.py`) for staged LuCI JS/CSS and menu/ACL JSON assets to reduce flash usage and page-load bytes on the Redmi AX6S without altering repository source files.
+- Rotated the dedicated P-256 APK signing key (`keys/ikevwrt-release.pem`, SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`); private key is stored encrypted in GitHub Actions secret `IKEVWRT_APK_SIGNING_KEY` and never committed or published.
 - Bumped cache-busting LuCI filenames together (`shared-v26.js`, `STYLE_ID='ikev2-manager-styles-v13'`, `setup-v17.js`, `client-v18.js`, `editor-v19.js`, `06_ikev2-manager-v4.js`) with `postinst` cleanup for superseded assets.
 - Added manual `workflow_dispatch` (with `tag` input) to `.github/workflows/release.yml` so signed APK releases can also be triggered from the GitHub Actions UI.
 
 ## Installation
 
 1. Back up your OpenWrt configuration.
-2. Complete the [one-time public-key setup](OPENWRT25.md#signed-release-apks) if you have not already trusted `ikevwrt-release.pem`.
+2. **Signing key rotated for `v1.14.1`:** Download `ikevwrt-release.pem` from this release to `/tmp`, verify its SHA-256 fingerprint, and install it on your router (replacing any older `/etc/apk/keys/ikevwrt-release.pem`):
+
+   ```sh
+   echo '20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965  /tmp/ikevwrt-release.pem' | sha256sum -c -
+   mkdir -p /etc/apk/keys
+   cp /tmp/ikevwrt-release.pem /etc/apk/keys/ikevwrt-release.pem
+   chmod 644 /etc/apk/keys/ikevwrt-release.pem
+   grep -qxF /etc/apk/keys/ikevwrt-release.pem /etc/sysupgrade.conf ||
+     printf '\n/etc/apk/keys/ikevwrt-release.pem\n' >> /etc/sysupgrade.conf
+   ```
+
 3. Download `luci-app-ikev2-manager-1.14.1.apk` and install it via **System → Software → Upload Package… → Install**, or over SSH:
 
    ```sh
