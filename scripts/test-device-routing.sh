@@ -377,13 +377,28 @@ if grep -Eq 'oifname|hook output' "$tmp/rules.nft"; then
 	exit 1
 fi
 grep -Fq 'comment "ikev2-device:dns-enforce"' "$tmp/rules.nft"
-grep -Fq 'comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+grep -Fq 'tcp dport 853 counter reject with tcp reset comment "ikev2-device:dot-block"' "$tmp/rules.nft"
+grep -Fq 'udp dport 853 counter reject comment "ikev2-device:dot-block"' "$tmp/rules.nft"
+grep -Fq 'tcp dport 443 counter reject with tcp reset comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+grep -Fq 'udp dport 443 counter reject comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+grep -Fq 'tcp dport 443 counter reject with tcp reset comment "ikev2-device:doh-block-ipv6"' "$tmp/rules.nft"
+grep -Fq 'udp dport 443 counter reject comment "ikev2-device:doh-block-ipv6"' "$tmp/rules.nft"
 if [ -e "$IKEV2_DEVICE_SIGNATURE" ]; then
 	printf '%s\n' 'early-dns unexpectedly wrote the full sync signature' >&2
 	exit 1
 fi
 "$helper" sync
-grep -Fq 'comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+grep -Fq 'tcp dport 443 counter reject with tcp reset comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+"$helper" check
+# Upgrading from a prior release without TCP reset must fail check and re-sync.
+sed 's/reject with tcp reset/reject/g' "$tmp/rules.nft" >"$tmp/rules.no-rst"
+mv "$tmp/rules.no-rst" "$tmp/rules.nft"
+if "$helper" check >/dev/null 2>&1; then
+	printf '%s\n' 'check passed even though TCP reset reject rules were missing' >&2
+	exit 1
+fi
+"$helper" sync
+grep -Fq 'tcp dport 443 counter reject with tcp reset comment "ikev2-device:doh-block"' "$tmp/rules.nft"
 "$helper" check
 
 printf '%s\n' 'device routing checks OK'

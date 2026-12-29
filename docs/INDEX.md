@@ -11,7 +11,7 @@ Each entry is `line  name  - purpose`, where the purpose is the first line of
 the comment above the function. Files under 300 lines are omitted: reading
 those whole is cheap enough.
 
-## ikev2-manager-runtime/ikev2-device-routing.sh - 776 lines
+## ikev2-manager-runtime/ikev2-device-routing.sh - 784 lines
 
 15  runtime_exists
 19  runtime_owned
@@ -26,23 +26,23 @@ those whole is cheap enough.
 108  collect_policy_ifaces
 133  runtime_matches
 215  policy_runtime_matches
-287  valid_desync_mark
-293  zapret_desync_config
-305  set_elements
-311  write_set
-323  ifname_elements
-329  write_ifname_set
-341  write_dpi_rules
-361  write_route_rules
-373  fakeip_policy_enabled
-378  write_fakeip_rules
-402  wan_pbr_mark_values
-411  write_dns_policy_chains
-497  early_dns_runtime
-554  sync_runtime
-679  check_runtime
-712  stats_runtime
-734  dns_malformed_stats
+290  valid_desync_mark
+296  zapret_desync_config
+308  set_elements
+314  write_set
+326  ifname_elements
+332  write_ifname_set
+344  write_dpi_rules
+364  write_route_rules
+376  fakeip_policy_enabled
+381  write_fakeip_rules
+405  wan_pbr_mark_values
+414  write_dns_policy_chains
+505  early_dns_runtime
+562  sync_runtime
+687  check_runtime
+720  stats_runtime
+742  dns_malformed_stats
 
 ## ikev2-manager-runtime/ikev2-domain-router.sh - 2158 lines
 

@@ -401,9 +401,10 @@ case "$*" in
 		printf '%s\n' 'counter packets 7 bytes 210 redirect to :53 comment "ikev2-device:dns-enforce"' \
 			'counter packets 4 bytes 160 redirect to :53 comment "ikev2-device:dns-enforce-ipv6"' ;;
 	'list chain inet ikev2_device_policy dot_forward')
-		printf '%s\n' 'counter packets 5 bytes 230 reject comment "ikev2-device:dot-block-ipv6"' ;;
+		printf '%s\n' 'tcp dport 853 counter packets 2 bytes 120 reject with tcp reset comment "ikev2-device:dot-block"' \
+			'udp dport 853 counter packets 3 bytes 110 reject comment "ikev2-device:dot-block-ipv6"' ;;
 	'list chain inet ikev2_device_policy dot_fakeip_input')
-		printf '%s\n' 'counter packets 3 bytes 90 reject comment "ikev2-device:dot-block"' ;;
+		printf '%s\n' 'tcp dport 853 counter packets 3 bytes 90 reject with tcp reset comment "ikev2-device:dot-block"' ;;
 	*) exit 1 ;;
 esac
 EOF

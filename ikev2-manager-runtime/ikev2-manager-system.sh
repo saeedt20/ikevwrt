@@ -170,16 +170,16 @@ sync_device_runtime() {
 # failure restores their previous configuration and process state. Install the
 # owned nftables table before retiring old generated UCI sections.
 reconcile_upgrade_runtime() {
-	local changed=0 section dns_reconciled=0 runtime_schema=8 previous_schema
+	local changed=0 section dns_reconciled=0 runtime_schema=9 previous_schema
 	[ "$(getv globals configured)" = 1 ] || return 0
 	# A package release may contain only LuCI or documentation changes. Rebuild
 	# active resolver/routing state only when the generated runtime contract was
 	# explicitly advanced, not on every APK replacement.
 	previous_schema="$(defaultv globals runtime_schema 0)"
 	[ "$previous_schema" != "$runtime_schema" ] || return 0
-	# Schemas 6 and 7 already migrated the resolver workers and the Iran snapshot.
+	# Schemas 6-8 already migrated the resolver workers and the Iran snapshot.
 	case "$previous_schema" in
-		6 | 7) ;;
+		6 | 7 | 8) ;;
 		*)
 			# Apply the offline Iran snapshot first, deferring sing-box refresh so the
 			# resolver restarts at most once across DNS and Iran updates.

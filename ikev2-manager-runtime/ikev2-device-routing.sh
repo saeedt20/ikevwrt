@@ -265,9 +265,11 @@ policy_runtime_matches() {
 		"$nft_bin" list chain inet "$table" dot_forward >"$work/dot-chain" 2>/dev/null || return 1
 		grep -Fq 'comment "ikev2-device:dot-block"' "$work/dot-chain" || return 1
 		grep -Fq 'comment "ikev2-device:dot-block-ipv6"' "$work/dot-chain" || return 1
+		grep -Fq 'reject with tcp reset' "$work/dot-chain" || return 1
 		! grep -Fq 'oifname' "$work/dot-chain" || return 1
-		"$nft_bin" list chain inet "$table" dot_fakeip_input 2>/dev/null |
-			grep -Fq 'comment "ikev2-device:dot-block"' || return 1
+		"$nft_bin" list chain inet "$table" dot_fakeip_input >"$work/dot-fakeip" 2>/dev/null || return 1
+		grep -Fq 'comment "ikev2-device:dot-block"' "$work/dot-fakeip" || return 1
+		grep -Fq 'reject with tcp reset' "$work/dot-fakeip" || return 1
 	else
 		! "$nft_bin" list chain inet "$table" dot_forward >/dev/null 2>&1 || return 1
 		! "$nft_bin" list chain inet "$table" dot_fakeip_input >/dev/null 2>&1 || return 1
@@ -278,6 +280,7 @@ policy_runtime_matches() {
 		"$nft_bin" list set inet "$table" doh_servers_ipv6 >/dev/null 2>&1 || return 1
 		grep -Fq 'comment "ikev2-device:doh-block"' "$work/doh-chain" || return 1
 		grep -Fq 'comment "ikev2-device:doh-block-ipv6"' "$work/doh-chain" || return 1
+		grep -Fq 'reject with tcp reset' "$work/doh-chain" || return 1
 		! grep -Fq 'oifname' "$work/doh-chain" || return 1
 	else
 		! "$nft_bin" list chain inet "$table" doh_forward >/dev/null 2>&1 || return 1
@@ -439,14 +442,17 @@ EOF
 		cat <<'EOF'
   chain dot_forward {
     type filter hook forward priority -2; policy accept;
-    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block"
-    iifname @source_ifaces meta nfproto ipv6 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block-ipv6"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 tcp dport 853 counter reject with tcp reset comment "ikev2-device:dot-block"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 udp dport 853 counter reject comment "ikev2-device:dot-block"
+    iifname @source_ifaces meta nfproto ipv6 tcp dport 853 counter reject with tcp reset comment "ikev2-device:dot-block-ipv6"
+    iifname @source_ifaces meta nfproto ipv6 udp dport 853 counter reject comment "ikev2-device:dot-block-ipv6"
   }
 
   # FakeIP TProxy delivers synthetic destinations to local input.
   chain dot_fakeip_input {
     type filter hook input priority -2; policy accept;
-    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr 198.18.0.0/15 tcp dport 853 counter reject with tcp reset comment "ikev2-device:dot-block"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr 198.18.0.0/15 udp dport 853 counter reject comment "ikev2-device:dot-block"
   }
 
 EOF
@@ -486,8 +492,10 @@ EOF
 
   chain doh_forward {
     type filter hook forward priority -2; policy accept;
-    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr @doh_servers_ipv4 meta l4proto { tcp, udp } th dport 443 counter reject comment "ikev2-device:doh-block"
-    iifname @source_ifaces ip6 daddr @doh_servers_ipv6 meta l4proto { tcp, udp } th dport 443 counter reject comment "ikev2-device:doh-block-ipv6"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr @doh_servers_ipv4 tcp dport 443 counter reject with tcp reset comment "ikev2-device:doh-block"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr @doh_servers_ipv4 udp dport 443 counter reject comment "ikev2-device:doh-block"
+    iifname @source_ifaces ip6 daddr @doh_servers_ipv6 tcp dport 443 counter reject with tcp reset comment "ikev2-device:doh-block-ipv6"
+    iifname @source_ifaces ip6 daddr @doh_servers_ipv6 udp dport 443 counter reject comment "ikev2-device:doh-block-ipv6"
   }
 
 EOF
