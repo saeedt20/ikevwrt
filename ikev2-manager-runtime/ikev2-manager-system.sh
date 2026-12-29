@@ -170,33 +170,38 @@ sync_device_runtime() {
 # failure restores their previous configuration and process state. Install the
 # owned nftables table before retiring old generated UCI sections.
 reconcile_upgrade_runtime() {
-	local changed=0 section dns_reconciled=0 runtime_schema=6
+	local changed=0 section dns_reconciled=0 runtime_schema=7 previous_schema
 	[ "$(getv globals configured)" = 1 ] || return 0
 	# A package release may contain only LuCI or documentation changes. Rebuild
 	# active resolver/routing state only when the generated runtime contract was
 	# explicitly advanced, not on every APK replacement.
-	[ "$(defaultv globals runtime_schema 0)" != "$runtime_schema" ] || return 0
-	# Apply the offline Iran snapshot first, deferring sing-box refresh so the
-	# resolver restarts at most once across DNS and Iran updates.
-	if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
-		IKEV2_IRAN_SKIP_DOMAIN_REFRESH=1 "$iran_helper" enable || return 1
-	fi
-	# Runtime flags and per-segment process ownership live outside package files,
-	# so merely replacing the init script is insufficient. Re-apply saved DNS to
-	# disable duplicate optimistic caches, refresh segment fallback groups and
-	# activate the current sing-box DNS rules immediately after an upgrade.
-	if [ "$(defaultv dns managed 0)" = 1 ]; then
-		apply_saved_dns || return 1
-		dns_reconciled=1
-	fi
-	# The package replaces the renderer, not the already generated sing-box
-	# configuration. Refresh an active Reliable-mode runtime transactionally so
-	# DNS and Iran-direct rules take effect immediately after upgrade.
-	if [ "$dns_reconciled" = 0 ] && [ "$(getv domains engine)" = fakeip ] &&
-	   [ -x "$domain_router_helper" ]; then
-		"$domain_router_helper" refresh || return 1
+	previous_schema="$(defaultv globals runtime_schema 0)"
+	[ "$previous_schema" != "$runtime_schema" ] || return 0
+	# Schema 6 already migrated the resolver workers and the Iran snapshot.
+	if [ "$previous_schema" != 6 ]; then
+		# Apply the offline Iran snapshot first, deferring sing-box refresh so the
+		# resolver restarts at most once across DNS and Iran updates.
+		if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
+			IKEV2_IRAN_SKIP_DOMAIN_REFRESH=1 "$iran_helper" enable || return 1
+		fi
+		# Runtime flags and per-segment process ownership live outside package files,
+		# so merely replacing the init script is insufficient. Re-apply saved DNS to
+		# disable duplicate optimistic caches, refresh segment fallback groups and
+		# activate the current sing-box DNS rules immediately after an upgrade.
+		if [ "$(defaultv dns managed 0)" = 1 ]; then
+			apply_saved_dns || return 1
+			dns_reconciled=1
+		fi
+		# The package replaces the renderer, not the already generated sing-box
+		# configuration. Refresh an active Reliable-mode runtime transactionally so
+		# DNS and Iran-direct rules take effect immediately after upgrade.
+		if [ "$dns_reconciled" = 0 ] && [ "$(getv domains engine)" = fakeip ] &&
+		   [ -x "$domain_router_helper" ]; then
+			"$domain_router_helper" refresh || return 1
+		fi
 	fi
 	sync_device_runtime || return 1
+	reconcile_dnsmasq_policy || return 1
 	for section in $(uci show firewall 2>/dev/null |
 		sed -n \
 			-e 's/^firewall\.\(ikev2pbr_dns_[A-Za-z0-9_]*\)=.*/\1/p' \
@@ -3027,9 +3032,10 @@ resume_routing_impl() {
 }
 
 apply_dnsmasq_policy() {
-	local dns_enf="$1" block_doh_v="$2" filter_aaaa_v="$3"
+	local dns_enf="$1" block_doh_v="$2" filter_aaaa_v="$3" block_hosts="$4"
 	local dnsmasq_init="${IKEV2_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
 	local cur_filter prev_filter saved_filter cur_addrs kept desired cur_norm entry changed=0
+	local doh_hosts='/cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/doh.mullvad.net/doh.controld.com/'
 
 	uci -q get 'dhcp.@dnsmasq[0]' >/dev/null 2>&1 || return 0
 
@@ -3067,7 +3073,7 @@ apply_dnsmasq_policy() {
 	for entry in $cur_addrs; do
 		cur_norm="${cur_norm:+$cur_norm }$entry"
 		case "$entry" in
-			/use-application-dns.net/ | /mask.icloud.com/ | /mask-h2.icloud.com/) continue ;;
+			/use-application-dns.net/ | /mask.icloud.com/ | /mask-h2.icloud.com/ | "$doh_hosts") continue ;;
 		esac
 		kept="${kept:+$kept }$entry"
 	done
@@ -3077,6 +3083,7 @@ apply_dnsmasq_policy() {
 	fi
 	if [ "$block_doh_v" = 1 ]; then
 		desired="${desired:+$desired }/mask.icloud.com/ /mask-h2.icloud.com/"
+		[ "$block_hosts" != 1 ] || desired="$desired $doh_hosts"
 	fi
 	if [ "$cur_norm" != "$desired" ]; then
 		uci -q delete 'dhcp.@dnsmasq[0].address' || true
@@ -3097,11 +3104,40 @@ sync_dnsmasq_policy() {
 	apply_dnsmasq_policy \
 		"$(defaultv globals dns_enforce 0)" \
 		"$(defaultv globals block_doh 0)" \
-		"$(defaultv globals filter_aaaa 0)"
+		"$(defaultv globals filter_aaaa 0)" \
+		"$(defaultv globals block_doh_hosts 0)"
 }
 
+# Postinst runs outside the LuCI Apply transaction. Keep its DNS policy change
+# retryable if committing or restarting dnsmasq fails.
+reconcile_dnsmasq_policy() (
+	local work package destination restored=1
+	local dnsmasq_init="${IKEV2_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+	uci -q get 'dhcp.@dnsmasq[0]' >/dev/null 2>&1 || return 0
+	work="$(mktemp -d)" || return 1
+	trap 'rm -rf "$work"' EXIT
+	for package in "$config" dhcp; do
+		cp -p "$uci_config_dir/$package" "$work/$package" || return 1
+	done
+	if sync_dnsmasq_policy; then
+		return 0
+	fi
+
+	for package in "$config" dhcp; do
+		destination="$uci_config_dir/$package"
+		uci -q revert "$package" >/dev/null 2>&1 || true
+		cp -p "$work/$package" "${destination}.restore.$$" &&
+			mv "${destination}.restore.$$" "$destination" || restored=0
+	done
+	if [ -x "$dnsmasq_init" ]; then
+		"$dnsmasq_init" restart >/dev/null 2>&1 || restored=0
+	fi
+	[ "$restored" = 1 ] || printf '%s\n' 'DNS policy upgrade rollback was incomplete' >&2
+	return 1
+)
+
 clear_dnsmasq_policy() {
-	apply_dnsmasq_policy 0 0 0
+	apply_dnsmasq_policy 0 0 0 0
 }
 
 remove_managed() {
@@ -3291,6 +3327,7 @@ show_config() {
 	printf 'dns_enforce=%s\n' "$(getv globals dns_enforce)"
 	printf 'block_dot=%s\n' "$(getv globals block_dot)"
 	printf 'block_doh=%s\n' "$(defaultv globals block_doh 0)"
+	printf 'block_doh_hosts=%s\n' "$(defaultv globals block_doh_hosts 0)"
 	printf 'filter_aaaa=%s\n' "$(defaultv globals filter_aaaa 0)"
 	printf 'ipv4_only=%s\n' "$(defaultv globals ipv4_only 0)"
 	printf 'source_include_vpn=%s\n' "$(defaultv globals source_include_vpn 1)"
@@ -3417,6 +3454,7 @@ persist_base_config() {
 	uci set "$config.globals.dns_enforce=$dns_enforce" || return 1
 	uci set "$config.globals.block_dot=$block_dot" || return 1
 	uci set "$config.globals.block_doh=$block_doh" || return 1
+	uci set "$config.globals.block_doh_hosts=$block_doh_hosts" || return 1
 	uci set "$config.globals.filter_aaaa=$filter_aaaa" || return 1
 	uci set "$config.globals.ipv4_only=$ipv4_only" || return 1
 	uci set "$config.globals.source_include_vpn=$include_vpn" || return 1
@@ -3429,6 +3467,7 @@ persist_base_config() {
 	[ "$(getv globals dns_enforce)" = "$dns_enforce" ] || return 1
 	[ "$(getv globals block_dot)" = "$block_dot" ] || return 1
 	[ "$(defaultv globals block_doh 0)" = "$block_doh" ] || return 1
+	[ "$(defaultv globals block_doh_hosts 0)" = "$block_doh_hosts" ] || return 1
 	[ "$(defaultv globals filter_aaaa 0)" = "$filter_aaaa" ] || return 1
 	[ "$(defaultv globals ipv4_only 0)" = "$ipv4_only" ] || return 1
 	[ "$(getv globals source_include_vpn)" = "$include_vpn" ]
@@ -3443,6 +3482,7 @@ base_config_matches() {
 	[ "$(getv globals dns_enforce)" = "$dns_enforce" ] &&
 	[ "$(getv globals block_dot)" = "$block_dot" ] &&
 	[ "$(defaultv globals block_doh 0)" = "$block_doh" ] &&
+	[ "$(defaultv globals block_doh_hosts 0)" = "$block_doh_hosts" ] &&
 	[ "$(defaultv globals filter_aaaa 0)" = "$filter_aaaa" ] &&
 	[ "$(defaultv globals ipv4_only 0)" = "$ipv4_only" ] &&
 	[ "$(getv globals source_include_vpn)" = "$include_vpn" ]
@@ -3461,18 +3501,19 @@ disabled_runtime_absent() {
 }
 
 set_config() {
-	[ "$#" -ge 5 ] && [ "$#" -le 9 ] ||
-		die 'Expected: configured wan_interface source_interfaces dns_enforce block_dot [source_include_vpn [block_doh [filter_aaaa [ipv4_only]]]]'
+	[ "$#" -ge 5 ] && [ "$#" -le 10 ] ||
+		die 'Expected: configured wan_interface source_interfaces dns_enforce block_dot [source_include_vpn [block_doh [filter_aaaa [ipv4_only [block_doh_hosts]]]]]'
 	enabled="$1"
 	wan_interface="$2"
 	source_interfaces="$3"
 	dns_enforce="$4"
 	block_dot="$5"
-	# Optional args 6-9 keep older callers working; absent -> preserve current.
+	# Optional args 6-10 keep older callers working; absent -> preserve current.
 	include_vpn="${6:-$(defaultv globals source_include_vpn 1)}"
 	block_doh="${7:-$(defaultv globals block_doh 0)}"
 	filter_aaaa="${8:-$(defaultv globals filter_aaaa 0)}"
 	ipv4_only="${9:-$(defaultv globals ipv4_only 0)}"
+	block_doh_hosts="${10:-$(defaultv globals block_doh_hosts 0)}"
 
 	[ "$enabled" = 0 ] || [ "$enabled" = 1 ] || die 'Invalid enabled value'
 	valid_name "$wan_interface" || die 'Invalid WAN network interface'
@@ -3481,6 +3522,7 @@ set_config() {
 	[ "$block_dot" = 0 ] || [ "$block_dot" = 1 ] || die 'Invalid DoT block value'
 	[ "$include_vpn" = 0 ] || [ "$include_vpn" = 1 ] || die 'Invalid VPN-server inclusion value'
 	[ "$block_doh" = 0 ] || [ "$block_doh" = 1 ] || die 'Invalid DoH block value'
+	[ "$block_doh_hosts" = 0 ] || [ "$block_doh_hosts" = 1 ] || die 'Invalid DoH hostname block value'
 	[ "$filter_aaaa" = 0 ] || [ "$filter_aaaa" = 1 ] || die 'Invalid AAAA filter value'
 	[ "$ipv4_only" = 0 ] || [ "$ipv4_only" = 1 ] || die 'Invalid IPv4-only value'
 	source_interfaces="$(normalize_list "$source_interfaces")"
@@ -3875,8 +3917,10 @@ case "${1:-}" in
 		;;
 	_upgrade-reconcile)
 		[ "$#" -eq 1 ] || die 'Expected no arguments'
+		acquire_action_lock upgrade-reconcile "" || die 'Another router action is in progress'
+		trap 'release_action_lock' EXIT
 		doctor_ui_cache_invalidate
-		reconcile_upgrade_runtime
+		( reconcile_upgrade_runtime )
 		;;
 	_validate-dns-segments)
 		[ "$#" -eq 1 ] || die 'Expected no arguments'

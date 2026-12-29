@@ -37,8 +37,12 @@ case "$command" in
 				;;
 			ikev2-manager.globals.schema_version) printf '%s\n' 3 ;;
 			ikev2-manager.globals.configured) printf '%s\n' 0 ;;
+			ikev2-manager.globals.block_doh|ikev2-manager.globals.filter_aaaa|ikev2-manager.globals.ipv4_only)
+				[ "${TEST_OVERVIEW:-0}" = 1 ] && printf '%s\n' 1 ;;
 			ikev2-manager.client.enabled) printf '%s\n' 1 ;;
 			ikev2-manager.client.remote_address) printf '%s\n' vpn.example.test ;;
+			ikev2-manager.client.backup_servers) printf '%s\n' "${TEST_BACKUP_SERVERS:-}" ;;
+			ikev2-manager.dns.managed) printf '%s\n' "${TEST_DNS_MANAGED:-0}" ;;
 			ikev2-manager.client.remote_id) printf '%s\n' vpn.example.test ;;
 			ikev2-manager.client.username) printf '%s\n' office-user ;;
 			ikev2-manager.client.dpd) printf '%s\n' 30 ;;
@@ -359,5 +363,52 @@ st_drift="$(TEST_TUNNEL_RESOLVE=1 TEST_IRAN_DIRECT=1 \
 	TEST_DNSMASQ_SERVER='1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /vpn.example.test/192.168.1.1 /ir/192.168.1.1' \
 	run_manager self-test)"
 printf '%s\n' "$st_drift" | grep -Fxq 'wan_dns_sync=drift'
+
+# dnsmasq groups names before the final upstream. The active peer must probe
+# through the configured upstream even when it is not first in the group.
+cat >"$tmp/bin/nslookup" <<'EOF'
+#!/bin/sh
+[ "$1" = vpn.example.test ] && [ "$2" = "${TEST_EXPECT_DNS:-192.168.1.1}" ] || exit 1
+printf 'Server: %s\nName: %s\nAddress: 192.0.2.11\n' "$2" "$1"
+EOF
+chmod 755 "$tmp/bin/nslookup"
+printf 'nameserver 192.168.1.1\nnameserver 192.168.1.2\n' >"$tmp/root/tmp/resolv.conf.d/resolv.conf.auto"
+for group in /vpn.example.test/not-vpn.example.test /not-vpn.example.test/vpn.example.test; do
+	st_group="$(PATH="$tmp/bin:$PATH" IKEV2_TEST_SELF_TEST_DNS=1 \
+		TEST_TUNNEL_RESOLVE=1 TEST_IRAN_DIRECT=1 TEST_BACKUP_SERVERS=not-vpn.example.test \
+		TEST_DNSMASQ_SERVER="1.1.1.1@ipsec-out $group/192.168.1.1 $group/192.168.1.2 /ir/192.168.1.1 /ir/192.168.1.2" \
+		run_manager self-test)"
+	printf '%s\n' "$st_group" | grep -Fxq 'peer_bootstrap_dns=ok'
+	printf '%s\n' "$st_group" | grep -Fxq 'wan_dns_sync=ok'
+done
+st_missing="$(TEST_TUNNEL_RESOLVE=1 TEST_BACKUP_SERVERS=not-vpn.example.test \
+	TEST_DNSMASQ_SERVER="$group/192.168.1.1 /vpn.example.test/192.168.1.2" run_manager self-test)"
+printf '%s\n' "$st_missing" | grep -Fxq 'wan_dns_sync=drift'
+st_managed="$(PATH="$tmp/bin:$PATH" IKEV2_TEST_SELF_TEST_DNS=1 TEST_EXPECT_DNS=127.0.0.1 \
+	TEST_TUNNEL_RESOLVE=1 TEST_DNS_MANAGED=1 TEST_BACKUP_SERVERS=not-vpn.example.test \
+	TEST_DNSMASQ_SERVER="$group/127.0.0.1#5453" run_manager self-test)"
+printf '%s\n' "$st_managed" | grep -Fxq 'peer_bootstrap_dns=ok'
+printf '%s\n' "$st_managed" | grep -Fxq 'wan_dns_sync=ok'
+
+cat >"$tmp/bin/nft" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'list chain inet ikev2_device_policy dns_prerouting')
+		printf '%s\n' 'counter packets 7 bytes 210 redirect to :53 comment "ikev2-device:dns-enforce"' \
+			'counter packets 4 bytes 160 redirect to :53 comment "ikev2-device:dns-enforce-ipv6"' ;;
+	'list chain inet ikev2_device_policy dot_forward')
+		printf '%s\n' 'counter packets 5 bytes 230 reject comment "ikev2-device:dot-block-ipv6"' ;;
+	'list chain inet ikev2_device_policy dot_fakeip_input')
+		printf '%s\n' 'counter packets 3 bytes 90 reject comment "ikev2-device:dot-block"' ;;
+	*) exit 1 ;;
+esac
+EOF
+printf '%s\n' '#!/bin/sh' 'exit 0' >"$tmp/bin/lsmod"
+chmod 755 "$tmp/bin/nft" "$tmp/bin/lsmod"
+overview="$(PATH="$tmp/bin:$PATH" TEST_OVERVIEW=1 run_manager overview)"
+for field in dns_hijack=active dns_hijack_packets=11 dot_block=active dot_block_packets=8 \
+	doh_block=configured doh_block_packets=0 filter_aaaa=1 ipv4_only=1; do
+	printf '%s\n' "$overview" | grep -Fxq "$field"
+done
 
 printf 'client transaction tests OK\n'

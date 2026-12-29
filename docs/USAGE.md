@@ -135,9 +135,16 @@ the checks are green.
 | **Protected networks** | The LAN/VLAN networks the VPN policy applies to. | Never select WAN or an external management network. |
 | **Let the app manage the router** | Hands ownership of route, PBR, DNS and firewall to the application. | Turn it off before removing the package or reworking the network. |
 | **Device rules** | Lists LAN devices and their exceptions. | Each exception can bypass PBR, DNS interception and DPI separately. |
-| **Redirect plain DNS** | Sends port 53 from protected devices to the router's resolver. | Needed for reliable domain routing. |
-| **Block DNS-over-TLS** | Blocks outbound port 853 to WAN. | Stops clients bypassing domain classification, but affects some of them. |
+| **Redirect plain DNS** | Redirects IPv4 and IPv6 TCP/UDP port 53 from protected networks to the router resolver. | Needed for reliable domain routing. |
+| **Block DNS-over-TLS** | Rejects TCP and UDP port 853 from protected networks, including connections routed through the VPN. | Enable this alongside DoH blocking to cover port 853. |
+| **Block DNS-over-HTTPS** | Rejects TCP and UDP port 443 to a list of known IPv4 and IPv6 resolver IPs, including connections routed through the VPN. | Custom and shared HTTPS endpoints can still carry DoH. |
+| **Block known DoH hostnames** | Adds a dnsmasq denylist for common DoH names when DoH blocking is enabled. | Applies to every client using the router resolver. Leave it off if a client needs those names to resolve. |
+| **Filter AAAA records** | Suppresses IPv6 address answers from dnsmasq. | Use on IPv4-only networks. |
+| **IPv4-only routing** | Skips IPv6 PBR tables and sets. | Use when the router has no IPv6 uplink. |
 | **Reset application** | Prepares the package for removal and reverts the managed state. | Settings and secrets are erased. Back up first. |
+
+Device DNS exclusions apply to the IPv4 addresses or subnets in the device
+rules. IPv6 traffic follows the protected-network settings.
 
 **Runtime dependencies** is status only. If strongSwan versions are installed
 inconsistently, the application deliberately refuses to mix them; fix the

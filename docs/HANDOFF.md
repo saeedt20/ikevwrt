@@ -7,7 +7,7 @@ Status snapshot as of `2026-12-29` for continuing work on `saeedt20/ikevwrt`.
 - **Default branch:** `main`.
 - **Current package identity (`release.env` and `Makefile`):**
   - `PKG_NAME=luci-app-ikev2-manager`
-  - `PKG_VERSION=1.14.4`
+  - `PKG_VERSION=1.14.5`
   - `PKG_RELEASE=` (empty)
   - `PKG_ARCH=all` (IPK); target-specific OpenWrt APK reports `aarch64_cortex-a53`
 - **Target hardware profile (`apk-feed.env`):**
@@ -19,6 +19,7 @@ Status snapshot as of `2026-12-29` for continuing work on `saeedt20/ikevwrt`.
   - SDK SHA-256: `42c9befba9da5d98c56a73bdeafca58e4c988bea7771ea6c048c7a23797f4bfb`
   - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`)
   - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` synced on `2026-12-25` (never readable outside Actions)
+- **Completed in 1.14.5:** Grouped peer DNS diagnostics, dual-stack DNS policy across uplinks, optional DoH hostname blocking, and transactional DNS policy reconciliation for runtime schema 7. See [release notes](RELEASE-1.14.5.md).
 - **Completed in 1.14.4:**
   - Early-boot DNS hijack (`ikev2-device-routing early-dns` from `ikev2-xfrm.init`), opt-in `globals.block_doh` (public DoH WAN `:443` reject + `dnsmasq` DoH/Private Relay canaries), and Standard-mode live Tunnel DNS monitoring in `tunnel_dns_check()` with answer-section IPv4 parsing.
   - Down-state failover rotation in `ikev2-health.sh` (rotates via `auto-recover` after 3 down checks with WAN up, `auto_recover=1`, and `backup_servers`) plus 1-click **Use fastest** server picker in `client.js` (selects lowest-RTT primary and fills up to 3 backup servers).

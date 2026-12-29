@@ -32,7 +32,16 @@ cat >"$tmp/bin/iran-helper" <<'EOF'
 printf '%s\n' iran >>"$TEST_DOMAIN_ROUTER_LOG"
 [ "${TEST_IRAN_FAIL:-0}" != 1 ]
 EOF
-chmod 755 "$tmp/bin/iran-helper"
+cat >"$tmp/bin/dnsmasq-init" <<'EOF'
+#!/bin/sh
+[ "$*" = restart ] || exit 1
+printf '%s\n' dnsmasq >>"$TEST_DOMAIN_ROUTER_LOG"
+if [ -e "$TEST_DNSMASQ_FAIL_ONCE" ]; then
+	rm -f "$TEST_DNSMASQ_FAIL_ONCE"
+	exit 1
+fi
+EOF
+chmod 755 "$tmp/bin/iran-helper" "$tmp/bin/dnsmasq-init"
 chmod 755 "$tmp/bin/uci" "$tmp/bin/domain-router" "$tmp/bin/device-runtime"
 
 cat >"$tmp/uci/ikev2-manager" <<'EOF'
@@ -42,7 +51,8 @@ domains=domains
 domains.engine=fakeip
 EOF
 TEST_DOMAIN_ROUTER_LOG="$tmp/domain-router.log"
-export TEST_DOMAIN_ROUTER_LOG
+TEST_DNSMASQ_FAIL_ONCE="$tmp/fail-dnsmasq"
+export TEST_DOMAIN_ROUTER_LOG TEST_DNSMASQ_FAIL_ONCE
 
 write_firewall() {
 	cat >"$tmp/uci/firewall" <<'EOF'
@@ -72,6 +82,9 @@ run_reconcile() {
 	IKEV2_UCI_BIN="$tmp/bin/uci" \
 	IKEV2_IRAN_HELPER="$tmp/bin/iran-helper" \
 	IKEV2_DEVICE_RUNTIME_HELPER="$tmp/bin/device-runtime" \
+	IKEV2_DNSMASQ_INIT="$tmp/bin/dnsmasq-init" \
+	IKEV2_ACTION_LOCK="$tmp/action.lock" \
+	IKEV2_ACTION_LOCK_STATUS="$tmp/action.lock.status" \
 	IKEV2_DOMAIN_ROUTER_HELPER="$tmp/bin/domain-router" \
 	IKEV2_RUNTIME_LIB_DIR="$root/ikev2-manager-runtime/lib" \
 		sh "$root/ikev2-manager-runtime/ikev2-manager-system.sh" _upgrade-reconcile
@@ -80,7 +93,7 @@ run_reconcile() {
 write_firewall
 run_reconcile
 [ "$(wc -l <"$TEST_DOMAIN_ROUTER_LOG" | tr -d ' ')" = 1 ]
-grep -Fxq 'globals.runtime_schema=6' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=7' "$tmp/uci/ikev2-manager"
 if grep -Eq '^ikev2pbr_(dns|dot)_' "$tmp/uci/firewall"; then
 	printf '%s\n' 'obsolete DNS/DoT firewall sections survived upgrade reconcile' >&2
 	exit 1
@@ -138,6 +151,34 @@ fi
 ! grep -q '^globals.runtime_schema=' "$tmp/uci/ikev2-manager"
 run_reconcile
 [ "$(tail -1 "$TEST_DOMAIN_ROUTER_LOG")" = iran ]
-grep -Fxq 'globals.runtime_schema=6' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=7' "$tmp/uci/ikev2-manager"
+
+# An install from schema 6 only needs the new firewall and dnsmasq policy.
+sed -i.bak 's/^globals.runtime_schema=7$/globals.runtime_schema=6/' "$tmp/uci/ikev2-manager"
+printf '%s\n' globals.block_doh=1 globals.block_doh_hosts=1 globals.filter_aaaa=1 >>"$tmp/uci/ikev2-manager"
+cat >"$tmp/uci/dhcp" <<'EOF'
+@dnsmasq[0]=dnsmasq
+@dnsmasq[0].address=/custom.lan/192.168.1.50
+EOF
+cp "$tmp/uci/dhcp" "$tmp/dhcp.before"
+cp "$tmp/uci/ikev2-manager" "$tmp/config.before"
+: >"$TEST_DOMAIN_ROUTER_LOG"
+touch "$TEST_DNSMASQ_FAIL_ONCE"
+if run_reconcile; then
+	printf '%s\n' 'failed dnsmasq restart was marked reconciled' >&2
+	exit 1
+fi
+cmp "$tmp/uci/dhcp" "$tmp/dhcp.before"
+cmp "$tmp/uci/ikev2-manager" "$tmp/config.before"
+[ "$(grep -cx dnsmasq "$TEST_DOMAIN_ROUTER_LOG")" = 2 ]
+: >"$TEST_DOMAIN_ROUTER_LOG"
+run_reconcile
+grep -Fxq 'globals.runtime_schema=7' "$tmp/uci/ikev2-manager"
+grep -Fxq '@dnsmasq[0].filter_aaaa=1' "$tmp/uci/dhcp"
+grep -Fq '/custom.lan/192.168.1.50' "$tmp/uci/dhcp"
+grep -Fq '/cloudflare-dns.com/dns.google/' "$tmp/uci/dhcp"
+[ "$(cat "$TEST_DOMAIN_ROUTER_LOG")" = dnsmasq ]
+run_reconcile
+[ "$(cat "$TEST_DOMAIN_ROUTER_LOG")" = dnsmasq ]
 
 printf '%s\n' 'upgrade reconcile tests OK'

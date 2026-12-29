@@ -196,15 +196,12 @@ fi
 grep -Fq 'write_set dns_bypass_ipv4 "$dns"' "$device_runtime"
 grep -Fq 'iifname @source_ifaces ip saddr != @dns_bypass_ipv4' "$device_runtime"
 grep -Fq 'redirect to :53 comment "ikev2-device:dns-enforce"' "$device_runtime"
-grep -Fq 'oifname @wan_ifaces ip saddr != @dns_bypass_ipv4' "$device_runtime"
+grep -Fq 'ip saddr != @dns_bypass_ipv4 meta l4proto { tcp, udp } th dport 853' "$device_runtime"
+grep -Fq 'ip daddr @doh_servers_ipv4 meta l4proto { tcp, udp } th dport 443' "$device_runtime"
 grep -Fq 'reject comment "ikev2-device:dot-block"' "$device_runtime"
 grep -Fq 'must not be a list|skipped due to invalid options|Section .* skipped' "$system"
 grep -Fq 'device_policy_runtime=missing' "$system"
 grep -Fq 'IKEV2_DOCTOR_ALLOW_RUNTIME_REPAIR=1' "$system"
-grep -Fq 'nft list chain inet ikev2_device_policy dns_prerouting' \
-	"$root/luci-ikev2-manager/ikev2-manager.sh"
-grep -Fq 'nft list chain inet ikev2_device_policy dot_forward' \
-	"$root/luci-ikev2-manager/ikev2-manager.sh"
 
 mkdir -p "$tmp/bin" "$tmp/work"
 mkdir -p "$tmp/state-bin" "$tmp/uci-state"
@@ -748,6 +745,10 @@ std_run() {
 		sh "$tmp/router-std.sh" "$@"
 }
 std_run tunnel-resolve 1
+std_status="$(std_run status)"
+for field in service nft rule healthy; do
+	printf '%s\n' "$std_status" | grep -Fxq "$field=na"
+done
 grep -Fxq '@dnsmasq[0].noresolv=1' "$tmp/std-uci/dhcp"
 grep -Fxq '@dnsmasq[0].server=1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /iad-481-ike.whiskergalaxy.com/192.168.1.1 /ir/192.168.1.1' "$tmp/std-uci/dhcp"
 grep -Fxq 'dns.tunnel_prev_noresolv=0' "$tmp/std-uci/ikev2-manager"
@@ -803,6 +804,7 @@ globals=globals
 globals.configured=1
 globals.dns_enforce=1
 globals.block_doh=1
+globals.block_doh_hosts=1
 globals.filter_aaaa=1
 globals.ipv4_only=1
 globals.wan_interface=wan
@@ -831,12 +833,13 @@ grep -Fq '/custom.lan/192.168.1.50' "$tmp/pol-uci/dhcp"
 grep -Fq '/use-application-dns.net/' "$tmp/pol-uci/dhcp"
 grep -Fq '/mask.icloud.com/' "$tmp/pol-uci/dhcp"
 grep -Fq '/mask-h2.icloud.com/' "$tmp/pol-uci/dhcp"
+grep -Fq '/cloudflare-dns.com/dns.google/' "$tmp/pol-uci/dhcp"
 [ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 1 ]
 # Idempotent re-run must not restart dnsmasq again.
 pol_sys _sync-dnsmasq-policy
 [ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 1 ]
 pol_sys _clear-dnsmasq-policy
-if grep -Eq 'filter_aaaa=|use-application-dns\.net|mask\.icloud\.com' "$tmp/pol-uci/dhcp"; then
+if grep -Eq 'filter_aaaa=|use-application-dns\.net|mask\.icloud\.com|cloudflare-dns\.com' "$tmp/pol-uci/dhcp"; then
 	printf '%s\n' '_clear-dnsmasq-policy did not restore dhcp config cleanly' >&2
 	exit 1
 fi

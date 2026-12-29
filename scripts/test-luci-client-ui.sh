@@ -739,10 +739,12 @@ const confirmFs = {
 const confirmCommon = loadModule('shared.js', null, confirmFs);
 const confirmView = loadModule('setup.js', confirmCommon, confirmFs);
 const confirmPage = confirmView.render([
-	{ stdout: setupValue + '\nblock_doh=1\nfilter_aaaa=1\nipv4_only=1' }, { stdout: doctorOut }, { stdout: '' },
+	{ stdout: setupValue + '\nblock_dot=0\nblock_doh=1\nblock_doh_hosts=1\nfilter_aaaa=1\nipv4_only=1' }, { stdout: doctorOut }, { stdout: '' },
 	{ stdout: '' }, { stdout: '' }, { stdout: '' }
 ]);
 if (!hasText(confirmPage, 'Block DNS-over-HTTPS') ||
+    !hasText(confirmPage, 'Block known DoH hostnames') ||
+    !hasText(confirmPage, 'Enable DNS-over-TLS blocking as well to close port 853 on protected networks.') ||
     !hasText(confirmPage, 'Filter AAAA records') ||
     !hasText(confirmPage, 'IPv4-only routing'))
 	fail('setup.js missing Block DNS-over-HTTPS, Filter AAAA records, or IPv4-only routing toggle');
@@ -756,8 +758,9 @@ if (confirmCalls !== 1 || setAsyncCalls !== 0 || !confirmSwitches[0].checked)
 	fail('canceling managed-mode disable did not abort set-async and restore the toggle');
 // Submitting with managed mode still enabled forwards block_doh, filter_aaaa, and ipv4_only.
 const setupArgsTest = Promise.resolve(confirmApplyBtn.listeners.click()).then(function() {
-	if (!lastSetAsyncArgs || lastSetAsyncArgs.length !== 10 ||
-	    lastSetAsyncArgs[7] !== '1' || lastSetAsyncArgs[8] !== '1' || lastSetAsyncArgs[9] !== '1')
+	if (!lastSetAsyncArgs || lastSetAsyncArgs.length !== 11 ||
+	    lastSetAsyncArgs[7] !== '1' || lastSetAsyncArgs[8] !== '1' || lastSetAsyncArgs[9] !== '1' ||
+	    lastSetAsyncArgs[10] !== '1')
 		fail('setup.js set-async did not forward block_doh, filter_aaaa, and ipv4_only: ' + JSON.stringify(lastSetAsyncArgs));
 });
 

@@ -100,31 +100,14 @@ network_device() {
 	valid_ifname "$device" && printf '%s\n' "$device"
 }
 
-default_route_devices() {
-	# The configured logical WAN can become stale after changing the physical
-	# uplink in LuCI or the vendor UI.  DoT enforcement must follow every active
-	# IPv4 default egress instead of silently retaining an obsolete interface.
-	ip -4 route show table main default 2>/dev/null |
-		awk '
-			{
-				for (i = 1; i <= NF; i++)
-					if ($i == "dev" && (i + 1) <= NF) print $(i + 1)
-			}
-		' |
-		while IFS= read -r device; do
-			valid_ifname "$device" && printf '%s\n' "$device"
-		done
-}
-
 global_vpn_enabled() {
 	[ "$(uci -q get "$config.domains.routing_mode" 2>/dev/null || echo split)" = global ] &&
 		[ "$(uci -q get "$config.domains.paused" 2>/dev/null || echo 0)" != 1 ]
 }
 
 collect_policy_ifaces() {
-	local sources="$1" wan="$2" dns_enforce block_dot block_doh global_vpn interface device
+	local sources="$1" dns_enforce block_dot block_doh global_vpn interface device
 	: >"$sources"
-	: >"$wan"
 	dns_enforce="$(uci -q get "$config.globals.dns_enforce" 2>/dev/null || echo 0)"
 	block_dot="$(uci -q get "$config.globals.block_dot" 2>/dev/null || echo 0)"
 	block_doh="$(uci -q get "$config.globals.block_doh" 2>/dev/null || echo 0)"
@@ -143,32 +126,6 @@ collect_policy_ifaces() {
 	mv "${sources}.sorted" "$sources" || return 1
 	[ -s "$sources" ] || {
 		printf '%s\n' 'Routing policy has no protected network devices' >&2
-		return 1
-	}
-	[ "$block_dot" = 1 ] || [ "$block_doh" = 1 ] || return 0
-	interface="$(uci -q get "$config.globals.wan_interface" 2>/dev/null || echo wan)"
-	device="$(network_device "$interface" || true)"
-	[ -z "$device" ] || printf '%s\n' "$device" >>"$wan"
-	default_route_devices >>"$wan"
-	if [ -s "$wan" ]; then
-		sort -u "$wan" >"${wan}.sorted" || return 1
-		mv "${wan}.sorted" "$wan" || return 1
-		return 0
-	fi
-	# A WAN outage may remove both the logical runtime device and the active
-	# default route. Preserve the last atomically installed set only in that
-	# case. As soon as another default route appears, the health watcher replaces
-	# stale interface names with the currently usable egress devices.
-	if runtime_owned; then
-		"$nft_bin" list set inet "$table" wan_ifaces 2>/dev/null |
-			awk -F'"' '{ for (i = 2; i <= NF; i += 2) print $i }' |
-			while IFS= read -r existing; do
-				valid_ifname "$existing" && printf '%s\n' "$existing"
-			done >"$wan"
-		[ -s "$wan" ] && return 0
-	fi
-	[ -n "$device" ] || {
-		printf "WAN network '%s' has no usable device\n" "$interface" >&2
 		return 1
 	}
 }
@@ -256,7 +213,7 @@ runtime_matches() {
 }
 
 policy_runtime_matches() {
-	local dns="$1" sources="$2" wan="$3" work="$4"
+	local dns="$1" sources="$2" work="$3"
 	local dns_enforce block_dot block_doh spec name file value pattern
 	dns_enforce="$(uci -q get "$config.globals.dns_enforce" 2>/dev/null || echo 0)"
 	block_dot="$(uci -q get "$config.globals.block_dot" 2>/dev/null || echo 0)"
@@ -273,7 +230,6 @@ policy_runtime_matches() {
 	else
 		! "$nft_bin" list chain inet "$table" fakeip_policy >/dev/null 2>&1 || return 1
 	fi
-	"$nft_bin" list table inet "$table" >"$work/policy-listing" 2>/dev/null || return 1
 	for spec in "dns_bypass_ipv4:$dns" "source_ifaces:$sources"; do
 		name="${spec%%:*}"
 		file="${spec#*:}"
@@ -290,13 +246,6 @@ policy_runtime_matches() {
 			fi
 		done <"$file"
 	done
-	if [ "$block_dot" = 1 ] || [ "$block_doh" = 1 ]; then
-		"$nft_bin" list set inet "$table" wan_ifaces >"$work/set-wan_ifaces" 2>/dev/null || return 1
-		while IFS= read -r value; do
-			[ -n "$value" ] || continue
-			grep -Fq "\"$value\"" "$work/set-wan_ifaces" || return 1
-		done <"$wan"
-	fi
 	if [ "$dns_enforce" = 1 ]; then
 		"$nft_bin" list set inet "$table" dns_malformed_ipv4 \
 			>"$work/set-dns_malformed_ipv4" 2>/dev/null || return 1
@@ -304,8 +253,10 @@ policy_runtime_matches() {
 		"$nft_bin" list chain inet "$table" dns_guard >"$work/dns-guard" 2>/dev/null || return 1
 		grep -Fq 'comment "ikev2-device:dns-malformed-source"' "$work/dns-guard" || return 1
 		grep -Fq 'comment "ikev2-device:dns-malformed"' "$work/dns-guard" || return 1
+		grep -Fq 'comment "ikev2-device:dns-malformed-ipv6"' "$work/dns-guard" || return 1
 		"$nft_bin" list chain inet "$table" dns_prerouting >"$work/dns-chain" 2>/dev/null || return 1
 		grep -Fq 'comment "ikev2-device:dns-enforce"' "$work/dns-chain" || return 1
+		grep -Fq 'comment "ikev2-device:dns-enforce-ipv6"' "$work/dns-chain" || return 1
 	else
 		! "$nft_bin" list chain inet "$table" dns_guard >/dev/null 2>&1 || return 1
 		! "$nft_bin" list chain inet "$table" dns_prerouting >/dev/null 2>&1 || return 1
@@ -313,13 +264,21 @@ policy_runtime_matches() {
 	if [ "$block_dot" = 1 ]; then
 		"$nft_bin" list chain inet "$table" dot_forward >"$work/dot-chain" 2>/dev/null || return 1
 		grep -Fq 'comment "ikev2-device:dot-block"' "$work/dot-chain" || return 1
+		grep -Fq 'comment "ikev2-device:dot-block-ipv6"' "$work/dot-chain" || return 1
+		! grep -Fq 'oifname' "$work/dot-chain" || return 1
+		"$nft_bin" list chain inet "$table" dot_fakeip_input 2>/dev/null |
+			grep -Fq 'comment "ikev2-device:dot-block"' || return 1
 	else
 		! "$nft_bin" list chain inet "$table" dot_forward >/dev/null 2>&1 || return 1
+		! "$nft_bin" list chain inet "$table" dot_fakeip_input >/dev/null 2>&1 || return 1
 	fi
 	if [ "$block_doh" = 1 ]; then
 		"$nft_bin" list set inet "$table" doh_servers_ipv4 >/dev/null 2>&1 || return 1
 		"$nft_bin" list chain inet "$table" doh_forward >"$work/doh-chain" 2>/dev/null || return 1
+		"$nft_bin" list set inet "$table" doh_servers_ipv6 >/dev/null 2>&1 || return 1
 		grep -Fq 'comment "ikev2-device:doh-block"' "$work/doh-chain" || return 1
+		grep -Fq 'comment "ikev2-device:doh-block-ipv6"' "$work/doh-chain" || return 1
+		! grep -Fq 'oifname' "$work/doh-chain" || return 1
 	else
 		! "$nft_bin" list chain inet "$table" doh_forward >/dev/null 2>&1 || return 1
 	fi
@@ -465,11 +424,13 @@ write_dns_policy_chains() {
     type filter hook prerouting priority -103; policy accept;
     iifname @source_ifaces ip saddr != @dns_bypass_ipv4 udp dport 53 udp length < 20 update @dns_malformed_ipv4 { ip saddr timeout 1h } comment "ikev2-device:dns-malformed-source"
     iifname @source_ifaces ip saddr != @dns_bypass_ipv4 udp dport 53 udp length < 20 counter drop comment "ikev2-device:dns-malformed"
+    iifname @source_ifaces meta nfproto ipv6 udp dport 53 udp length < 20 counter drop comment "ikev2-device:dns-malformed-ipv6"
   }
 
   chain dns_prerouting {
     type nat hook prerouting priority -102; policy accept;
     iifname @source_ifaces ip saddr != @dns_bypass_ipv4 meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment "ikev2-device:dns-enforce"
+    iifname @source_ifaces meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 counter redirect to :53 comment "ikev2-device:dns-enforce-ipv6"
   }
 
 EOF
@@ -478,7 +439,14 @@ EOF
 		cat <<'EOF'
   chain dot_forward {
     type filter hook forward priority -2; policy accept;
-    iifname @source_ifaces oifname @wan_ifaces ip saddr != @dns_bypass_ipv4 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block"
+    iifname @source_ifaces meta nfproto ipv6 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block-ipv6"
+  }
+
+  # FakeIP TProxy delivers synthetic destinations to local input.
+  chain dot_fakeip_input {
+    type filter hook input priority -2; policy accept;
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } th dport 853 counter reject comment "ikev2-device:dot-block"
   }
 
 EOF
@@ -489,20 +457,36 @@ EOF
     type ipv4_addr
     elements = {
       1.1.1.1, 1.0.0.1, 1.1.1.2, 1.0.0.2, 1.1.1.3, 1.0.0.3,
+      104.16.248.249, 104.16.249.249, 172.64.41.4, 162.159.61.4,
       8.8.8.8, 8.8.4.4,
       9.9.9.9, 149.112.112.112, 9.9.9.10, 149.112.112.10, 9.9.9.11, 149.112.112.11,
       94.140.14.14, 94.140.15.15, 94.140.14.15, 94.140.15.16, 94.140.14.140, 94.140.14.141,
       208.67.222.222, 208.67.220.220,
-      76.76.2.0, 76.76.10.0,
+      76.76.2.0, 76.76.10.0, 45.90.28.0, 45.90.30.0,
       194.242.2.2, 194.242.2.3, 194.242.2.4,
       185.228.168.9, 185.228.169.9, 185.228.168.168, 185.228.169.168,
       77.88.8.8, 77.88.8.1
     }
   }
 
+  set doh_servers_ipv6 {
+    type ipv6_addr
+    elements = {
+      2606:4700:4700::1111, 2606:4700:4700::1001,
+      2606:4700:4700::1112, 2606:4700:4700::1002, 2606:4700:4700::1113, 2606:4700:4700::1003,
+      2001:4860:4860::8888, 2001:4860:4860::8844,
+      2620:fe::fe, 2620:fe::9, 2620:fe::10, 2620:fe::fe:10, 2620:fe::11, 2620:fe::fe:11,
+      2a10:50c0::ad1:ff, 2a10:50c0::ad2:ff, 2a10:50c0::bad1:ff, 2a10:50c0::bad2:ff,
+      2620:119:35::35, 2620:119:53::53, 2606:1a40::, 2606:1a40:1::,
+      2a07:a8c0::, 2a07:a8c1::, 2a07:e340::2, 2a07:e340::3, 2a07:e340::4,
+      2a0d:2a00:1::2, 2a0d:2a00:2::2
+    }
+  }
+
   chain doh_forward {
     type filter hook forward priority -2; policy accept;
-    iifname @source_ifaces oifname @wan_ifaces ip saddr != @dns_bypass_ipv4 ip daddr @doh_servers_ipv4 meta l4proto { tcp, udp } th dport 443 counter reject comment "ikev2-device:doh-block"
+    iifname @source_ifaces ip saddr != @dns_bypass_ipv4 ip daddr @doh_servers_ipv4 meta l4proto { tcp, udp } th dport 443 counter reject comment "ikev2-device:doh-block"
+    iifname @source_ifaces ip6 daddr @doh_servers_ipv6 meta l4proto { tcp, udp } th dport 443 counter reject comment "ikev2-device:doh-block-ipv6"
   }
 
 EOF
@@ -510,7 +494,7 @@ EOF
 }
 
 early_dns_runtime() {
-	local dns_enforce block_dot block_doh work dns sources wan rules interface device
+	local dns_enforce block_dot block_doh work dns sources rules interface device
 	[ "$(uci -q get "$config.globals.configured" 2>/dev/null || echo 0)" = 1 ] || return 0
 	[ "$(uci -q get "$config.domains.paused" 2>/dev/null || echo 0)" != 1 ] || return 0
 	# Skip if the full PBR+device runtime is already loaded and signed.
@@ -529,10 +513,8 @@ early_dns_runtime() {
 	trap 'rm -rf "$work"' EXIT INT TERM
 	dns="$work/dns"
 	sources="$work/sources"
-	wan="$work/wan"
 	: >"$dns"
 	: >"$sources"
-	: >"$wan"
 	device_flag_addresses dns_passthrough >"$dns" 2>/dev/null || : >"$dns"
 	for interface in $(uci -q get "$config.globals.source_interface" 2>/dev/null || true); do
 		device="$(network_device "$interface" || true)"
@@ -546,23 +528,6 @@ early_dns_runtime() {
 		trap - EXIT INT TERM
 		return 0
 	fi
-	if [ "$block_dot" = 1 ] || [ "$block_doh" = 1 ]; then
-		interface="$(uci -q get "$config.globals.wan_interface" 2>/dev/null || echo wan)"
-		device="$(network_device "$interface" || true)"
-		[ -z "$device" ] || printf '%s\n' "$device" >>"$wan"
-		default_route_devices >>"$wan"
-		if [ -s "$wan" ]; then
-			sort -u "$wan" >"${wan}.sorted" && mv "${wan}.sorted" "$wan"
-		else
-			block_dot=0
-			block_doh=0
-		fi
-	fi
-	[ "$dns_enforce" = 1 ] || [ "$block_dot" = 1 ] || [ "$block_doh" = 1 ] || {
-		rm -rf "$work"
-		trap - EXIT INT TERM
-		return 0
-	}
 	rules="$work/rules.nft"
 	{
 		runtime_exists && printf 'delete table inet %s\n' "$table"
@@ -575,7 +540,6 @@ early_dns_runtime() {
 EOF
 		write_set dns_bypass_ipv4 "$dns"
 		write_ifname_set source_ifaces "$sources"
-		write_ifname_set wan_ifaces "$wan"
 		write_dns_policy_chains "$dns_enforce" "$block_dot" "$block_doh"
 		printf '}\n'
 	} >"$rules"
@@ -612,9 +576,8 @@ sync_runtime() {
 	dpi="$work/dpi"
 	dns="$work/dns"
 	sources="$work/sources"
-	wan="$work/wan"
 	collect_sources "$full" "$excluded" "$dpi" "$dns" || return 1
-	collect_policy_ifaces "$sources" "$wan" || return 1
+	collect_policy_ifaces "$sources" || return 1
 	dns_enforce="$(uci -q get "$config.globals.dns_enforce" 2>/dev/null || echo 0)"
 	block_dot="$(uci -q get "$config.globals.block_dot" 2>/dev/null || echo 0)"
 	block_doh="$(uci -q get "$config.globals.block_doh" 2>/dev/null || echo 0)"
@@ -642,13 +605,12 @@ sync_runtime() {
 		cat "$dns"
 		printf 'dot=%s\ndoh=%s\nsources\n' "$block_dot" "$block_doh"
 		cat "$sources"
-		printf 'wan\n'
-		cat "$wan"
+
 	} | sha256sum | awk '{ print $1 }')"
 	if runtime_owned && [ "$(cat "$signature_file" 2>/dev/null || true)" = "$signature" ] &&
 	   runtime_matches "$full" "$excluded" "$dpi" "$work/listing" \
 		"$ike_clear" "$ike_mark" "$wan_clear" "$wan_mark" "$dpi_mark" "$dpi_backend" &&
-	   policy_runtime_matches "$dns" "$sources" "$wan" "$work"; then
+	   policy_runtime_matches "$dns" "$sources" "$work"; then
 		rm -rf "$work"
 		trap - EXIT INT TERM
 		return 0
@@ -673,7 +635,6 @@ EOF
 		write_set dpi_bypass_ipv4 "$dpi"
 		write_set dns_bypass_ipv4 "$dns"
 		write_ifname_set source_ifaces "$sources"
-		write_ifname_set wan_ifaces "$wan"
 		fakeip_policy_enabled && write_fakeip_rules
 		cat <<EOF
   chain prerouting {
@@ -706,7 +667,7 @@ EOF
 	}
 	# Publish the generation only after reading the kernel's installed program.
 	runtime_matches "$full" "$excluded" "$dpi" "$work/listing" "$ike_clear" "$ike_mark" "$wan_clear" "$wan_mark" "$dpi_mark" "$dpi_backend" || return 1
-	policy_runtime_matches "$dns" "$sources" "$wan" "$work" || return 1
+	policy_runtime_matches "$dns" "$sources" "$work" || return 1
 	mkdir -p "${signature_file%/*}"
 	printf '%s\n' "$signature" >"${signature_file}.new"
 	mv "${signature_file}.new" "$signature_file"
@@ -724,7 +685,7 @@ check_runtime() {
 	mkdir -p "$work" || return 1
 	trap 'rm -rf "$work"' EXIT INT TERM
 	collect_sources "$work/full" "$work/excluded" "$work/dpi" "$work/dns" || return 1
-	collect_policy_ifaces "$work/sources" "$work/wan" || return 1
+	collect_policy_ifaces "$work/sources" || return 1
 	ike_values="$(mark_values "$(pbr_mark_rule pbr_ikev2out)")" || return 1
 	wan_values="$(wan_pbr_mark_values)" || return 1
 	ike_clear="${ike_values%% *}"
@@ -740,7 +701,7 @@ check_runtime() {
 	fi
 	runtime_matches "$work/full" "$work/excluded" "$work/dpi" "$work/listing" \
 		"$ike_clear" "$ike_mark" "$wan_clear" "$wan_mark" "$dpi_mark" "$dpi_backend" &&
-		policy_runtime_matches "$work/dns" "$work/sources" "$work/wan" "$work"
+		policy_runtime_matches "$work/dns" "$work/sources" "$work"
 	status=$?
 	rm -rf "$work"
 	trap - EXIT INT TERM

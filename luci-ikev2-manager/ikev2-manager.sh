@@ -1118,6 +1118,29 @@ widget_status() {
 	sed '/^cached_at=/d' "$cache"
 }
 
+overview_dns_rule() {
+	local name="$1" tag="$2" option="$3" state=missing chain packets
+	shift 3
+	packets="$(
+		for chain in "$@"; do
+			nft list chain inet ikev2_device_policy "$chain" 2>/dev/null || true
+		done | awk -v tag="$tag" '
+		index($0, "comment \"ikev2-device:" tag "\"") ||
+		index($0, "comment \"ikev2-device:" tag "-ipv6\"") {
+			found = 1
+			for (i = 1; i < NF; i++)
+				if ($i == "packets") total += $(i + 1)
+		}
+		END { if (found) printf "%.0f\n", total }
+	')"
+	if [ -n "$packets" ]; then
+		state=active
+	elif [ "$(getv globals "$option")" = 1 ]; then
+		state=configured
+	fi
+	printf '%s=%s\n%s_packets=%s\n' "$name" "$state" "$name" "${packets:-0}"
+}
+
 overview() {
 	cert="$root/etc/swanctl/x509/ikev2.pem"
 	count_lines() {
@@ -1141,26 +1164,12 @@ overview() {
 	printf 'manual_domains=%s\n' "$(count_lines "$root/etc/pbr-ikev2-domains.manual.txt")"
 	printf 'manual_addresses=%s\n' "$(count_lines "$root/etc/pbr-ikev2-addresses.manual.txt")"
 	printf 'community_services=%s\n' "$(count_lines "$root/etc/pbr-ikev2-community-selected.txt")"
-	printf 'dns_hijack=%s\n' "$(
-		if nft list chain inet ikev2_device_policy dns_prerouting 2>/dev/null |
-			grep -Fq 'comment "ikev2-device:dns-enforce"'; then
-			echo active
-		elif [ "$(getv globals dns_enforce)" = 1 ]; then
-			echo configured
-		else
-			echo missing
-		fi
-	)"
-	printf 'dot_block=%s\n' "$(
-		if nft list chain inet ikev2_device_policy dot_forward 2>/dev/null |
-			grep -Fq 'comment "ikev2-device:dot-block"'; then
-			echo active
-		elif [ "$(getv globals block_dot)" = 1 ]; then
-			echo configured
-		else
-			echo missing
-		fi
-	)"
+	overview_dns_rule dns_hijack dns-enforce dns_enforce dns_prerouting
+	overview_dns_rule dot_block dot-block block_dot dot_forward dot_fakeip_input
+	overview_dns_rule doh_block doh-block block_doh doh_forward
+	printf 'block_doh_hosts=%s\n' "$(getv_default globals block_doh_hosts 0)"
+	printf 'filter_aaaa=%s\n' "$(getv_default globals filter_aaaa 0)"
+	printf 'ipv4_only=%s\n' "$(getv_default globals ipv4_only 0)"
 	printf 'killswitch=%s\n' "$(ip -4 route show table pbr_ikev2out 2>/dev/null |
 		grep -Eq '^unreachable default( |$)' && echo active || echo missing)"
 	printf 'mtproto=%s\n' "$([ -x "$root/etc/init.d/tg-ws-proxy" ] &&
@@ -1612,7 +1621,7 @@ probe_servers_action() {
 
 peer_bootstrap_hosts() {
 	local raw host out=''
-	raw="$(normalize_host_list "$(getv client remote_address) $(getv client backup_servers)")"
+	raw="$(normalize_host_list "$(getv client remote_address) $(getv client backup_servers)" | tr 'A-Z' 'a-z')"
 	for host in $raw; do
 		if valid_dns_name "$host"; then
 			case " $out " in
@@ -1647,6 +1656,24 @@ wan_dns_servers() {
 		[ "$count" -lt 2 ] || break
 	done
 	printf '%s\n' "$out"
+}
+
+dnsmasq_domain_upstreams() {
+	printf '%s\n' "$1" | awk -v domain="$2" '
+		{
+			for (i = 1; i <= NF; i++) {
+				count = split($i, parts, "/")
+				if (count < 3 || parts[1] != "" || parts[count] == "")
+					continue
+				for (j = 2; j < count; j++) {
+					if (tolower(parts[j]) == domain) {
+						print parts[count]
+						break
+					}
+				}
+			}
+		}
+	'
 }
 
 standard_tunnel_dns_servers() {
@@ -1685,9 +1712,9 @@ self_test_action() {
 	local failclosed='missing' iran_direct iran_domains=0 iran_cidrs=0
 	local routing_mode routing_paused domain_status='' field value
 	local trace_out='' doh_url doh_auth doh_host doh_port boot_entry boot_ip
-	local domains_engine tunnel_resolve dm_servers peer_hosts first_peer wan_dns
+	local domains_engine tunnel_resolve dm_servers peer_hosts first_peer wan_dns expected_dns
 	local router_dns_tunnel='skipped' peer_bootstrap_dns='na' wan_dns_sync='na'
-	local entry boot_srv='' want_host wan_ip matched_wan
+	local boot_servers boot_srv want_host
 
 	if [ -z "$root" ] && has_outbound_sa; then
 		sa='up'
@@ -1767,55 +1794,46 @@ self_test_action() {
 	fi
 
 	peer_hosts="$(peer_bootstrap_hosts)"
-	wan_dns="$(wan_dns_servers)"
-	set -- $peer_hosts
-	first_peer="${1:-}"
+	first_peer="${peer_hosts%% *}"
 	if [ -n "$first_peer" ]; then
-		for entry in $dm_servers; do
-			case "$entry" in
-				"/$first_peer/"*)
-					boot_srv="${entry#/$first_peer/}"
-					break
-					;;
-			esac
-		done
-		if [ -z "$boot_srv" ]; then
-			set -- $wan_dns
-			boot_srv="${1:-}"
-		fi
 		if [ -n "$root" ] && [ "${IKEV2_TEST_SELF_TEST_DNS:-0}" != 1 ]; then
 			peer_bootstrap_dns='skipped'
-		elif [ -n "$boot_srv" ] && valid_ipv4 "$boot_srv"; then
-			if dns_lookup_ipv4_ok "$first_peer" "$boot_srv"; then
-				peer_bootstrap_dns='ok'
-			else
-				peer_bootstrap_dns='fail'
-			fi
 		else
 			peer_bootstrap_dns='fail'
+			boot_servers="$(dnsmasq_domain_upstreams "$dm_servers" "$first_peer")"
+			[ -n "$boot_servers" ] || boot_servers="$(wan_dns_servers)"
+			for boot_srv in $boot_servers; do
+				# Managed DNS uses a local proxy on a nonstandard port. Query
+				# dnsmasq to exercise the configured forwarding path.
+				case "$boot_srv" in *'#'*) boot_srv=127.0.0.1 ;; esac
+				valid_ipv4 "$boot_srv" || continue
+				if dns_lookup_ipv4_ok "$first_peer" "$boot_srv"; then
+					peer_bootstrap_dns='ok'
+					break
+				fi
+			done
 		fi
 	fi
 
 	iran_direct="$(getv_default domains iran_direct 0)"
-	if [ "$domains_engine" != fakeip ] && [ "$tunnel_resolve" = 1 ] && [ -n "$wan_dns" ]; then
-		wan_dns_sync='ok'
-		for want_host in $peer_hosts; do
-			matched_wan=0
-			for wan_ip in $wan_dns; do
-				case " $dm_servers " in
-					*" /$want_host/$wan_ip "*) matched_wan=1; break ;;
-				esac
+	routing_paused="$(getv_default domains paused 0)"
+	if [ "$domains_engine" != fakeip ] && [ "$tunnel_resolve" = 1 ] &&
+	   [ "$routing_paused" != 1 ] && [ "$(getv client enabled)" = 1 ]; then
+		if [ "$(getv_default dns managed 0)" = 1 ]; then
+			wan_dns=127.0.0.1#5453
+		else
+			wan_dns="$(wan_dns_servers)"
+		fi
+		if [ -n "$wan_dns" ]; then
+			expected_dns="$(printf '%s\n' $wan_dns | sort -u)"
+			[ "$iran_direct" != 1 ] || peer_hosts="$peer_hosts ir"
+			wan_dns_sync='ok'
+			for want_host in $peer_hosts; do
+				if [ "$(dnsmasq_domain_upstreams "$dm_servers" "$want_host" | sort -u)" != "$expected_dns" ]; then
+					wan_dns_sync='drift'
+					break
+				fi
 			done
-			[ "$matched_wan" = 1 ] || wan_dns_sync='drift'
-		done
-		if [ "$iran_direct" = 1 ]; then
-			matched_wan=0
-			for wan_ip in $wan_dns; do
-				case " $dm_servers " in
-					*" /ir/$wan_ip "*) matched_wan=1; break ;;
-				esac
-			done
-			[ "$matched_wan" = 1 ] || wan_dns_sync='drift'
 		fi
 	fi
 
@@ -1827,7 +1845,6 @@ self_test_action() {
 	[ ! -r "$root/etc/ikev2-manager/iran-cidrs.txt" ] ||
 		iran_cidrs="$(awk 'NF && $1 !~ /^#/ { n++ } END { print n + 0 }' "$root/etc/ikev2-manager/iran-cidrs.txt")"
 	routing_mode="$(getv_default domains routing_mode split)"
-	routing_paused="$(getv_default domains paused 0)"
 	if [ -x "$domain_router_helper" ]; then
 		domain_status="$("$domain_router_helper" status 2>/dev/null || true)"
 	fi

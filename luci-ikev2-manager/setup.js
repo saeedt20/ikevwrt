@@ -587,6 +587,8 @@ return view.extend({
 		var dnsEnforce = input('checkbox', value.dns_enforce);
 		var blockDot = input('checkbox', value.block_dot);
 		var blockDoh = input('checkbox', value.block_doh);
+		var blockDohHosts = input('checkbox', value.block_doh_hosts);
+		var encryptedDnsHint = E('p', { 'role': 'status', 'class': 'ikev2-toggle-sub' });
 		var filterAaaa = input('checkbox', value.filter_aaaa);
 		var ipv4Only = input('checkbox', value.ipv4_only);
 		var save = E('button', { 'class': 'cbi-button cbi-button-apply' }, [ _('Apply') ]);
@@ -633,6 +635,15 @@ return view.extend({
 
 		var configLoaded = value.configured === '0' || value.configured === '1';
 
+		function updateEncryptedDns() {
+			blockDohHosts.disabled = !blockDoh.checked;
+			encryptedDnsHint.textContent = blockDoh.checked && !blockDot.checked ?
+				_('Enable DNS-over-TLS blocking as well to close port 853 on protected networks.') : '';
+		}
+
+		blockDoh.addEventListener('change', updateEncryptedDns);
+		blockDot.addEventListener('change', updateEncryptedDns);
+
 		function updateSetupState(syncFields) {
 			ready = dependenciesReady(doctor);
 			var known = dependenciesKnown(doctor);
@@ -644,9 +655,11 @@ return view.extend({
 				dnsEnforce.checked = value.dns_enforce === '1';
 				blockDot.checked = value.block_dot === '1';
 				blockDoh.checked = value.block_doh === '1';
+				blockDohHosts.checked = value.block_doh_hosts === '1';
 				filterAaaa.checked = value.filter_aaaa === '1';
 				ipv4Only.checked = value.ipv4_only === '1';
 			}
+			updateEncryptedDns();
 			// Disabling must always remain available for an already managed router,
 			// even when a runtime check is degraded. Package readiness only gates a
 			// fresh enable; runtime drift is repaired by Apply, not dependency install.
@@ -745,7 +758,8 @@ return view.extend({
 				'0',
 				blockDoh.checked ? '1' : '0',
 				filterAaaa.checked ? '1' : '0',
-				ipv4Only.checked ? '1' : '0'
+				ipv4Only.checked ? '1' : '0',
+				blockDohHosts.checked ? '1' : '0'
 			];
 			return common.runJob({
 				button: save,
@@ -967,12 +981,15 @@ return view.extend({
 							common.toggleRow(dnsEnforce, _('Redirect plain DNS'),
 								_('Port 53 to router')),
 							common.toggleRow(blockDot, _('Block DNS-over-TLS'),
-								_('Port 853 to WAN')),
+								_('Port 853 from protected networks')),
 							common.toggleRow(blockDoh, _('Block DNS-over-HTTPS'),
-								_('Known DoH resolvers on WAN :443')),
+								_('Known resolver IPs on port 443 from protected networks')),
+							common.toggleRow(blockDohHosts, _('Block known DoH hostnames'),
+								_('Blocks these names for every client using the router resolver')),
 							common.toggleRow(filterAaaa, _('Filter AAAA records'),
 								_('Drop IPv6 DNS answers on IPv4-only networks'))
 						]),
+						encryptedDnsHint,
 						E('div', { 'style': 'margin-top:12px' }, [
 							common.toggleRow(ipv4Only, _('IPv4-only routing'),
 								_('Skip IPv6 PBR tables and sets when there is no IPv6 WAN'))

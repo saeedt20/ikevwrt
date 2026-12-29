@@ -164,7 +164,6 @@ grep -Fq 'ip saddr 192.168.60.9 meta mark set meta mark & 0xff00ffff | 0x0001000
 grep -Fq 'ip saddr 192.168.60.5 meta mark set meta mark & 0xff00ffff | 0x00020000 counter accept comment "ikev2-device:fullroute:192.168.60.5"' "$tmp/rules.nft"
 grep -Fq 'elements = { 192.168.60.5, 192.168.60.9 }' "$tmp/rules.nft"
 grep -Fq 'elements = { "br-lan" }' "$tmp/rules.nft"
-grep -Fq 'elements = { "eth0" }' "$tmp/rules.nft"
 grep -Fq 'redirect to :53 comment "ikev2-device:dns-enforce"' "$tmp/rules.nft"
 grep -Fq 'set dns_malformed_ipv4 {' "$tmp/rules.nft"
 grep -Fq 'flags dynamic,timeout' "$tmp/rules.nft"
@@ -219,29 +218,12 @@ fi
 mv "$tmp/rules.healthy" "$tmp/rules.nft"
 "$helper" check
 
-# A removed logical WAN must not leave DoT enforcement bound to its obsolete
-# physical interface. The active default route is the authoritative fallback
-# and is picked up without changing the saved manager configuration.
-TEST_MANAGER_WAN=removed_wwan
-TEST_DEFAULT_DEVICE=eth1
-export TEST_MANAGER_WAN TEST_DEFAULT_DEVICE
-"$helper" sync
-grep -Fq 'elements = { "eth1" }' "$tmp/rules.nft"
-[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 3 ]
-unset TEST_MANAGER_WAN TEST_DEFAULT_DEVICE
-"$helper" sync
-grep -Fq 'elements = { "eth0" }' "$tmp/rules.nft"
-[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 4 ]
-
-# A total WAN outage has neither a runtime l3_device nor a default route.
-# Preserve the last validated device set instead of declaring the runtime bad.
-TEST_WAN_DOWN=1
-TEST_DEFAULT_ROUTE_DOWN=1
-export TEST_WAN_DOWN TEST_DEFAULT_ROUTE_DOWN
-"$helper" check
-"$helper" sync
-[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 4 ]
-unset TEST_WAN_DOWN TEST_DEFAULT_ROUTE_DOWN
+# Changing or losing the WAN egress never rebuilds or disables DNS guards.
+[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 2 ]
+TEST_MANAGER_WAN=removed_wwan TEST_DEFAULT_DEVICE=eth1 "$helper" sync
+TEST_WAN_DOWN=1 TEST_DEFAULT_ROUTE_DOWN=1 "$helper" check
+TEST_WAN_DOWN=1 TEST_DEFAULT_ROUTE_DOWN=1 "$helper" sync
+[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 2 ]
 
 # A matching signature is not enough: runtime health must notice externally
 # removed rules and sync must reconstruct them.
@@ -253,7 +235,7 @@ if "$helper" check >/dev/null 2>&1; then
 fi
 "$helper" sync
 grep -Fq 'comment "ikev2-device:fullroute:192.168.60.5"' "$tmp/rules.nft"
-[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 5 ]
+[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 3 ]
 sed 's/0x00020000 counter accept comment "ikev2-device:fullroute:192.168.60.5"/0x00030000 counter accept comment "ikev2-device:fullroute:192.168.60.5"/' \
 	"$tmp/rules.nft" >"$tmp/rules.wrong-mark"
 mv "$tmp/rules.wrong-mark" "$tmp/rules.nft"
@@ -262,7 +244,7 @@ if "$helper" check >/dev/null 2>&1; then
 	exit 1
 fi
 "$helper" sync
-[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 6 ]
+[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 4 ]
 
 sed '/ikev2-device:dns-enforce/d' "$tmp/rules.nft" >"$tmp/rules.no-dns"
 mv "$tmp/rules.no-dns" "$tmp/rules.nft"
@@ -271,7 +253,7 @@ if "$helper" check >/dev/null 2>&1; then
 	exit 1
 fi
 "$helper" sync
-[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 7 ]
+[ "$(wc -l <"$tmp/nft.log" | tr -d ' ')" = 5 ]
 
 # A configured DPI bypass without Zapret's published mark must fail closed and
 # leave the already installed rules untouched.
@@ -358,9 +340,7 @@ printf '%s\n' "$restore_block" | grep -Fq '${restore_prefix}0x00000000${restore_
 	exit 1
 }
 
-# Block DNS-over-HTTPS emits the public DoH IPv4 set and rejects WAN :443, and
-# early-dns installs DNS hijack/DoH guards at boot before PBR exists so a later
-# full sync cleanly upgrades the table.
+# Early DNS policy works before PBR and without a WAN device or default route.
 cat >"$tmp/bin/uci" <<'EOF'
 #!/bin/sh
 case "$*" in
@@ -382,8 +362,19 @@ esac
 EOF
 chmod 755 "$tmp/bin/uci"
 rm -f "$tmp/rules.nft" "$IKEV2_DEVICE_SIGNATURE"
-"$helper" early-dns
+TEST_WAN_DOWN=1 TEST_DEFAULT_ROUTE_DOWN=1 "$helper" early-dns
 grep -Fq 'set doh_servers_ipv4 {' "$tmp/rules.nft"
+grep -Fq '45.90.28.0, 45.90.30.0' "$tmp/rules.nft"
+grep -Fq '104.16.248.249, 104.16.249.249, 172.64.41.4, 162.159.61.4' "$tmp/rules.nft"
+grep -Fq 'set doh_servers_ipv6 {' "$tmp/rules.nft"
+grep -Fq 'ip6 daddr @doh_servers_ipv6' "$tmp/rules.nft"
+grep -Fq 'comment "ikev2-device:dns-enforce-ipv6"' "$tmp/rules.nft"
+grep -Fq 'comment "ikev2-device:dot-block-ipv6"' "$tmp/rules.nft"
+grep -Fq 'chain dot_fakeip_input {' "$tmp/rules.nft"
+if grep -Eq 'oifname|hook output' "$tmp/rules.nft"; then
+	printf '%s\n' 'DNS guards depend on egress or affect router-originated traffic' >&2
+	exit 1
+fi
 grep -Fq 'comment "ikev2-device:dns-enforce"' "$tmp/rules.nft"
 grep -Fq 'comment "ikev2-device:doh-block"' "$tmp/rules.nft"
 if [ -e "$IKEV2_DEVICE_SIGNATURE" ]; then

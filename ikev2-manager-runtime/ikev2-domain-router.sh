@@ -2092,22 +2092,26 @@ schedule() {
 }
 
 status() {
+	local engine
 	init_config
-	printf 'engine=%s\n' "$(defaultv domains engine nftset)"
+	engine="$(defaultv domains engine nftset)"
+	printf 'engine=%s\n' "$engine"
 	printf 'routing_mode=%s\n' "$(defaultv domains routing_mode split)"
 	printf 'route_router_traffic=%s\n' "$(defaultv domains route_router_traffic 0)"
 	printf 'log_level=%s\n' "$(defaultv domains log_level warn)"
 	printf 'system_log_size=%s\n' "$(uci -q get 'system.@system[0].log_size' 2>/dev/null || echo 0)"
-	printf 'service=%s\n' "$(
-		/etc/init.d/ikev2-domain-router running >/dev/null 2>&1 &&
-			echo running || echo stopped
-	)"
 	printf 'dnsmasq_upstream=%s\n' "$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
 	printf 'dnsmasq_cache=%s\n' "$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || true)"
-	printf 'nft=%s\n' "$(nft list table inet "$nft_table" >/dev/null 2>&1 && echo active || echo missing)"
-	printf 'rule=%s\n' "$(ip -4 rule show | grep -q "fwmark $tproxy_mark/$tproxy_mask.*lookup $tproxy_table" &&
-		echo active || echo missing)"
-	printf 'healthy=%s\n' "$(runtime_healthy && echo yes || echo no)"
+	if [ "$engine" = fakeip ]; then
+		printf 'service=%s\n' "$(/etc/init.d/ikev2-domain-router running >/dev/null 2>&1 &&
+			echo running || echo stopped)"
+		printf 'nft=%s\n' "$(nft list table inet "$nft_table" >/dev/null 2>&1 && echo active || echo missing)"
+		printf 'rule=%s\n' "$(ip -4 rule show | grep -q "fwmark $tproxy_mark/$tproxy_mask.*lookup $tproxy_table" &&
+			echo active || echo missing)"
+		printf 'healthy=%s\n' "$(runtime_healthy && echo yes || echo no)"
+	else
+		printf 'service=na\nnft=na\nrule=na\nhealthy=na\n'
+	fi
 	cat "$state_file" 2>/dev/null || true
 }
 

@@ -9,6 +9,7 @@ config globals 'globals'
 	option dns_enforce '0'
 	option block_dot '0'
 	option block_doh '0'
+	option block_doh_hosts '0'
 	option filter_aaaa '0'
 	option ipv4_only '0'
 

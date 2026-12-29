@@ -1,0 +1,2 @@
+# False positive on the historical IPv4-only LuCI diagnostic comparison.
+504607a620f0e8190f28e041a2127ad67fb1282d:luci-ikev2-manager/setup.js:generic-api-key:234
