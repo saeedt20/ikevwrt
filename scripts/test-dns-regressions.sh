@@ -812,7 +812,7 @@ globals.source_interface=lan
 EOF
 cat >"$tmp/pol-uci/dhcp" <<'EOF'
 @dnsmasq[0]=dnsmasq
-@dnsmasq[0].address=/custom.lan/192.168.1.50
+@dnsmasq[0].address=/custom.lan/192.168.1.50 /cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/doh.mullvad.net/doh.controld.com/
 EOF
 cat >"$tmp/pol-uci/pbr" <<'EOF'
 config=pbr
@@ -833,14 +833,31 @@ grep -Fq '/custom.lan/192.168.1.50' "$tmp/pol-uci/dhcp"
 grep -Fq '/use-application-dns.net/' "$tmp/pol-uci/dhcp"
 grep -Fq '/mask.icloud.com/' "$tmp/pol-uci/dhcp"
 grep -Fq '/mask-h2.icloud.com/' "$tmp/pol-uci/dhcp"
-grep -Fq '/cloudflare-dns.com/dns.google/' "$tmp/pol-uci/dhcp"
+grep -Fq '/cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/dns.mullvad.net/freedns.controld.com/dns.controld.com/' "$tmp/pol-uci/dhcp"
+if grep -Eq 'doh\.mullvad\.net|doh\.controld\.com' "$tmp/pol-uci/dhcp"; then
+	printf '%s\n' 'superseded v1.14.5 DoH hostname entry was not replaced' >&2
+	exit 1
+fi
+grep -Fq 'globals.dnsmasq_doh_hosts_entry=/cloudflare-dns.com/' "$tmp/pol-uci/ikev2-manager"
 [ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 1 ]
 # Idempotent re-run must not restart dnsmasq again.
 pol_sys _sync-dnsmasq-policy
 [ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 1 ]
+# A future denylist string recorded in dnsmasq_doh_hosts_entry is also replaced cleanly.
+sed -i.bak 's|dns\.controld\.com/|future.doh.test/|g' "$tmp/pol-uci/dhcp" "$tmp/pol-uci/ikev2-manager"
+pol_sys _sync-dnsmasq-policy
+if grep -Fq 'future.doh.test' "$tmp/pol-uci/dhcp"; then
+	printf '%s\n' 'tracked managed DoH hostname entry was not replaced' >&2
+	exit 1
+fi
+[ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 2 ]
 pol_sys _clear-dnsmasq-policy
 if grep -Eq 'filter_aaaa=|use-application-dns\.net|mask\.icloud\.com|cloudflare-dns\.com' "$tmp/pol-uci/dhcp"; then
 	printf '%s\n' '_clear-dnsmasq-policy did not restore dhcp config cleanly' >&2
+	exit 1
+fi
+if grep -q '^globals\.dnsmasq_doh_hosts_entry=' "$tmp/pol-uci/ikev2-manager"; then
+	printf '%s\n' '_clear-dnsmasq-policy did not remove dnsmasq_doh_hosts_entry' >&2
 	exit 1
 fi
 grep -Fq '/custom.lan/192.168.1.50' "$tmp/pol-uci/dhcp"

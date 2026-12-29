@@ -93,7 +93,7 @@ run_reconcile() {
 write_firewall
 run_reconcile
 [ "$(wc -l <"$TEST_DOMAIN_ROUTER_LOG" | tr -d ' ')" = 1 ]
-grep -Fxq 'globals.runtime_schema=7' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=8' "$tmp/uci/ikev2-manager"
 if grep -Eq '^ikev2pbr_(dns|dot)_' "$tmp/uci/firewall"; then
 	printf '%s\n' 'obsolete DNS/DoT firewall sections survived upgrade reconcile' >&2
 	exit 1
@@ -151,10 +151,10 @@ fi
 ! grep -q '^globals.runtime_schema=' "$tmp/uci/ikev2-manager"
 run_reconcile
 [ "$(tail -1 "$TEST_DOMAIN_ROUTER_LOG")" = iran ]
-grep -Fxq 'globals.runtime_schema=7' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=8' "$tmp/uci/ikev2-manager"
 
 # An install from schema 6 only needs the new firewall and dnsmasq policy.
-sed -i.bak 's/^globals.runtime_schema=7$/globals.runtime_schema=6/' "$tmp/uci/ikev2-manager"
+sed -i.bak 's/^globals.runtime_schema=8$/globals.runtime_schema=6/' "$tmp/uci/ikev2-manager"
 printf '%s\n' globals.block_doh=1 globals.block_doh_hosts=1 globals.filter_aaaa=1 >>"$tmp/uci/ikev2-manager"
 cat >"$tmp/uci/dhcp" <<'EOF'
 @dnsmasq[0]=dnsmasq
@@ -173,12 +173,30 @@ cmp "$tmp/uci/ikev2-manager" "$tmp/config.before"
 [ "$(grep -cx dnsmasq "$TEST_DOMAIN_ROUTER_LOG")" = 2 ]
 : >"$TEST_DOMAIN_ROUTER_LOG"
 run_reconcile
-grep -Fxq 'globals.runtime_schema=7' "$tmp/uci/ikev2-manager"
+grep -Fxq 'globals.runtime_schema=8' "$tmp/uci/ikev2-manager"
 grep -Fxq '@dnsmasq[0].filter_aaaa=1' "$tmp/uci/dhcp"
 grep -Fq '/custom.lan/192.168.1.50' "$tmp/uci/dhcp"
-grep -Fq '/cloudflare-dns.com/dns.google/' "$tmp/uci/dhcp"
+grep -Fq '/freedns.controld.com/dns.controld.com/' "$tmp/uci/dhcp"
 [ "$(cat "$TEST_DOMAIN_ROUTER_LOG")" = dnsmasq ]
 run_reconcile
+[ "$(cat "$TEST_DOMAIN_ROUTER_LOG")" = dnsmasq ]
+
+# An install from schema 7 replaces the v1.14.5 DoH hostname entry without re-running Iran/FakeIP migration.
+sed -i.bak 's/^globals.runtime_schema=8$/globals.runtime_schema=7/' "$tmp/uci/ikev2-manager"
+sed -i.bak '/^globals\.dnsmasq_doh_hosts_entry=/d' "$tmp/uci/ikev2-manager"
+cat >"$tmp/uci/dhcp" <<'EOF'
+@dnsmasq[0]=dnsmasq
+@dnsmasq[0].filter_aaaa=1
+@dnsmasq[0].address=/custom.lan/192.168.1.50 /use-application-dns.net/ /mask.icloud.com/ /mask-h2.icloud.com/ /cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/doh.mullvad.net/doh.controld.com/
+EOF
+: >"$TEST_DOMAIN_ROUTER_LOG"
+run_reconcile
+grep -Fxq 'globals.runtime_schema=8' "$tmp/uci/ikev2-manager"
+grep -Fq '/dns.mullvad.net/freedns.controld.com/dns.controld.com/' "$tmp/uci/dhcp"
+if grep -Eq 'doh\.mullvad\.net|doh\.controld\.com' "$tmp/uci/dhcp"; then
+	printf '%s\n' 'schema 7 upgrade left superseded DoH hostnames in dhcp' >&2
+	exit 1
+fi
 [ "$(cat "$TEST_DOMAIN_ROUTER_LOG")" = dnsmasq ]
 
 printf '%s\n' 'upgrade reconcile tests OK'

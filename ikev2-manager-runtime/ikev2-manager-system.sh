@@ -170,36 +170,39 @@ sync_device_runtime() {
 # failure restores their previous configuration and process state. Install the
 # owned nftables table before retiring old generated UCI sections.
 reconcile_upgrade_runtime() {
-	local changed=0 section dns_reconciled=0 runtime_schema=7 previous_schema
+	local changed=0 section dns_reconciled=0 runtime_schema=8 previous_schema
 	[ "$(getv globals configured)" = 1 ] || return 0
 	# A package release may contain only LuCI or documentation changes. Rebuild
 	# active resolver/routing state only when the generated runtime contract was
 	# explicitly advanced, not on every APK replacement.
 	previous_schema="$(defaultv globals runtime_schema 0)"
 	[ "$previous_schema" != "$runtime_schema" ] || return 0
-	# Schema 6 already migrated the resolver workers and the Iran snapshot.
-	if [ "$previous_schema" != 6 ]; then
-		# Apply the offline Iran snapshot first, deferring sing-box refresh so the
-		# resolver restarts at most once across DNS and Iran updates.
-		if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
-			IKEV2_IRAN_SKIP_DOMAIN_REFRESH=1 "$iran_helper" enable || return 1
-		fi
-		# Runtime flags and per-segment process ownership live outside package files,
-		# so merely replacing the init script is insufficient. Re-apply saved DNS to
-		# disable duplicate optimistic caches, refresh segment fallback groups and
-		# activate the current sing-box DNS rules immediately after an upgrade.
-		if [ "$(defaultv dns managed 0)" = 1 ]; then
-			apply_saved_dns || return 1
-			dns_reconciled=1
-		fi
-		# The package replaces the renderer, not the already generated sing-box
-		# configuration. Refresh an active Reliable-mode runtime transactionally so
-		# DNS and Iran-direct rules take effect immediately after upgrade.
-		if [ "$dns_reconciled" = 0 ] && [ "$(getv domains engine)" = fakeip ] &&
-		   [ -x "$domain_router_helper" ]; then
-			"$domain_router_helper" refresh || return 1
-		fi
-	fi
+	# Schemas 6 and 7 already migrated the resolver workers and the Iran snapshot.
+	case "$previous_schema" in
+		6 | 7) ;;
+		*)
+			# Apply the offline Iran snapshot first, deferring sing-box refresh so the
+			# resolver restarts at most once across DNS and Iran updates.
+			if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
+				IKEV2_IRAN_SKIP_DOMAIN_REFRESH=1 "$iran_helper" enable || return 1
+			fi
+			# Runtime flags and per-segment process ownership live outside package files,
+			# so merely replacing the init script is insufficient. Re-apply saved DNS to
+			# disable duplicate optimistic caches, refresh segment fallback groups and
+			# activate the current sing-box DNS rules immediately after an upgrade.
+			if [ "$(defaultv dns managed 0)" = 1 ]; then
+				apply_saved_dns || return 1
+				dns_reconciled=1
+			fi
+			# The package replaces the renderer, not the already generated sing-box
+			# configuration. Refresh an active Reliable-mode runtime transactionally so
+			# DNS and Iran-direct rules take effect immediately after upgrade.
+			if [ "$dns_reconciled" = 0 ] && [ "$(getv domains engine)" = fakeip ] &&
+			   [ -x "$domain_router_helper" ]; then
+				"$domain_router_helper" refresh || return 1
+			fi
+			;;
+	esac
 	sync_device_runtime || return 1
 	reconcile_dnsmasq_policy || return 1
 	for section in $(uci show firewall 2>/dev/null |
@@ -3035,7 +3038,9 @@ apply_dnsmasq_policy() {
 	local dns_enf="$1" block_doh_v="$2" filter_aaaa_v="$3" block_hosts="$4"
 	local dnsmasq_init="${IKEV2_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
 	local cur_filter prev_filter saved_filter cur_addrs kept desired cur_norm entry changed=0
-	local doh_hosts='/cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/doh.mullvad.net/doh.controld.com/'
+	local saved_doh_hosts want_doh_hosts=''
+	local doh_hosts='/cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/dns.mullvad.net/freedns.controld.com/dns.controld.com/'
+	local prev_doh_hosts='/cloudflare-dns.com/dns.google/dns.quad9.net/dns.adguard-dns.com/dns.nextdns.io/doh.opendns.com/doh.cleanbrowsing.org/doh.mullvad.net/doh.controld.com/'
 
 	uci -q get 'dhcp.@dnsmasq[0]' >/dev/null 2>&1 || return 0
 
@@ -3067,14 +3072,18 @@ apply_dnsmasq_policy() {
 		uci commit "$config" || return 1
 	fi
 
+	saved_doh_hosts="$(uci -q get "$config.globals.dnsmasq_doh_hosts_entry" 2>/dev/null || true)"
 	cur_addrs="$(uci -q get 'dhcp.@dnsmasq[0].address' 2>/dev/null || true)"
 	kept=''
 	cur_norm=''
 	for entry in $cur_addrs; do
 		cur_norm="${cur_norm:+$cur_norm }$entry"
 		case "$entry" in
-			/use-application-dns.net/ | /mask.icloud.com/ | /mask-h2.icloud.com/ | "$doh_hosts") continue ;;
+			/use-application-dns.net/ | /mask.icloud.com/ | /mask-h2.icloud.com/ | "$doh_hosts" | "$prev_doh_hosts") continue ;;
 		esac
+		if [ -n "$saved_doh_hosts" ] && [ "$entry" = "$saved_doh_hosts" ]; then
+			continue
+		fi
 		kept="${kept:+$kept }$entry"
 	done
 	desired="$kept"
@@ -3083,7 +3092,10 @@ apply_dnsmasq_policy() {
 	fi
 	if [ "$block_doh_v" = 1 ]; then
 		desired="${desired:+$desired }/mask.icloud.com/ /mask-h2.icloud.com/"
-		[ "$block_hosts" != 1 ] || desired="$desired $doh_hosts"
+		if [ "$block_hosts" = 1 ]; then
+			desired="$desired $doh_hosts"
+			want_doh_hosts="$doh_hosts"
+		fi
 	fi
 	if [ "$cur_norm" != "$desired" ]; then
 		uci -q delete 'dhcp.@dnsmasq[0].address' || true
@@ -3091,6 +3103,14 @@ apply_dnsmasq_policy() {
 			uci add_list "dhcp.@dnsmasq[0].address=$entry" || return 1
 		done
 		changed=1
+	fi
+	if [ "$saved_doh_hosts" != "$want_doh_hosts" ]; then
+		if [ -n "$want_doh_hosts" ]; then
+			uci set "$config.globals.dnsmasq_doh_hosts_entry=$want_doh_hosts" || return 1
+		else
+			uci -q delete "$config.globals.dnsmasq_doh_hosts_entry" || true
+		fi
+		uci commit "$config" || return 1
 	fi
 
 	if [ "$changed" = 1 ]; then

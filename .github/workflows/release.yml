@@ -72,11 +72,22 @@ jobs:
           OPENWRT_SDK_DIR="$PWD/build/${OPENWRT_APK_SDK_ARCHIVE%.tar.zst}" \
             ./scripts/build-apk.sh
           cp keys/ikevwrt-release.pem dist/apk/
+      - name: Prepare release notes
+        run: |
+          ver="${RELEASE_TAG#v}"
+          echo "RELEASE_TITLE=IkevWrt ${ver} — Redmi AX6S" >>"$GITHUB_ENV"
+          if [ -f "docs/RELEASE-${ver}.md" ]; then
+            echo "RELEASE_BODY_PATH=docs/RELEASE-${ver}.md" >>"$GITHUB_ENV"
+          else
+            echo "RELEASE_BODY_PATH=" >>"$GITHUB_ENV"
+          fi
       - name: Publish release assets
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          generate_release_notes: true
+          name: ${{ env.RELEASE_TITLE }}
+          body_path: ${{ env.RELEASE_BODY_PATH }}
+          generate_release_notes: ${{ env.RELEASE_BODY_PATH == '' }}
           prerelease: ${{ contains(env.RELEASE_TAG, '_rc') || contains(env.RELEASE_TAG, '_beta') || contains(env.RELEASE_TAG, '_alpha') }}
           files: |
             dist/apk/*

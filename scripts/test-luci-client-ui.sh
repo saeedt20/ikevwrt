@@ -756,12 +756,22 @@ confirmApplyBtn.listeners.click();
 windowStub.confirm = prevConfirm;
 if (confirmCalls !== 1 || setAsyncCalls !== 0 || !confirmSwitches[0].checked)
 	fail('canceling managed-mode disable did not abort set-async and restore the toggle');
-// Submitting with managed mode still enabled forwards block_doh, filter_aaaa, and ipv4_only.
+// Submitting with managed mode still enabled forwards block_doh, filter_aaaa, ipv4_only, and block_doh_hosts.
 const setupArgsTest = Promise.resolve(confirmApplyBtn.listeners.click()).then(function() {
 	if (!lastSetAsyncArgs || lastSetAsyncArgs.length !== 11 ||
 	    lastSetAsyncArgs[7] !== '1' || lastSetAsyncArgs[8] !== '1' || lastSetAsyncArgs[9] !== '1' ||
 	    lastSetAsyncArgs[10] !== '1')
-		fail('setup.js set-async did not forward block_doh, filter_aaaa, and ipv4_only: ' + JSON.stringify(lastSetAsyncArgs));
+		fail('setup.js set-async did not forward block_doh, filter_aaaa, ipv4_only, and block_doh_hosts: ' + JSON.stringify(lastSetAsyncArgs));
+	// Unchecking Block DoH disables the hostname sub-toggle and submits 0 for block_doh_hosts.
+	confirmSwitches[3].checked = false;
+	confirmSwitches[3].listeners.change();
+	if (!confirmSwitches[4].disabled)
+		fail('unchecking blockDoh did not disable blockDohHosts');
+	return confirmApplyBtn.listeners.click();
+}).then(function() {
+	if (!lastSetAsyncArgs || lastSetAsyncArgs.length !== 11 ||
+	    lastSetAsyncArgs[7] !== '0' || lastSetAsyncArgs[10] !== '0')
+		fail('setup.js set-async did not clear block_doh_hosts when block_doh is unchecked: ' + JSON.stringify(lastSetAsyncArgs));
 });
 
 // Use fastest button probes country servers, selects the lowest-RTT host, and fills backup servers.

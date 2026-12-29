@@ -759,7 +759,7 @@ return view.extend({
 				blockDoh.checked ? '1' : '0',
 				filterAaaa.checked ? '1' : '0',
 				ipv4Only.checked ? '1' : '0',
-				blockDohHosts.checked ? '1' : '0'
+				blockDoh.checked && blockDohHosts.checked ? '1' : '0'
 			];
 			return common.runJob({
 				button: save,

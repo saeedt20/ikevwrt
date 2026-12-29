@@ -7,7 +7,7 @@ PKG_NAME:=luci-app-ikev2-manager
 # canonical build (scripts/build-ipk.sh). These SDK literals are kept in sync
 # manually because OpenWrt's relative include path is unreliable;
 # scripts/check-version-sync.sh fails the canonical build if they drift (B3).
-PKG_VERSION:=1.14.5
+PKG_VERSION:=1.14.6
 PKG_RELEASE:=
 PKG_LICENSE:=MIT GPL-3.0-only
 PKG_MAINTAINER:=saeedt20
@@ -186,7 +186,7 @@ define Package/luci-app-ikev2-manager/install
 	$(INSTALL_DATA) ./luci-ikev2-manager/status-widget.js $(1)/www/luci-static/resources/view/status/include/06_ikev2-manager-v4.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-manager
-	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v20.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v21.js
 	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v20.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-domains
@@ -231,6 +231,7 @@ rm -rf /tmp/luci-modulecache
 	/www/luci-static/resources/view/ikev2-manager/setup-v17.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v18.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v19.js \
+	/www/luci-static/resources/view/ikev2-manager/setup-v20.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v2.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v3.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v4.js \

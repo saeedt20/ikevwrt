@@ -1167,7 +1167,14 @@ overview() {
 	overview_dns_rule dns_hijack dns-enforce dns_enforce dns_prerouting
 	overview_dns_rule dot_block dot-block block_dot dot_forward dot_fakeip_input
 	overview_dns_rule doh_block doh-block block_doh doh_forward
-	printf 'block_doh_hosts=%s\n' "$(getv_default globals block_doh_hosts 0)"
+	printf 'block_doh_hosts=%s\n' "$(
+		if [ "$(getv_default globals block_doh 0)" = 1 ] &&
+		   [ "$(getv_default globals block_doh_hosts 0)" = 1 ]; then
+			echo 1
+		else
+			echo 0
+		fi
+	)"
 	printf 'filter_aaaa=%s\n' "$(getv_default globals filter_aaaa 0)"
 	printf 'ipv4_only=%s\n' "$(getv_default globals ipv4_only 0)"
 	printf 'killswitch=%s\n' "$(ip -4 route show table pbr_ikev2out 2>/dev/null |

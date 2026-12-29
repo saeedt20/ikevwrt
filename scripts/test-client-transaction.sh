@@ -37,7 +37,11 @@ case "$command" in
 				;;
 			ikev2-manager.globals.schema_version) printf '%s\n' 3 ;;
 			ikev2-manager.globals.configured) printf '%s\n' 0 ;;
-			ikev2-manager.globals.block_doh|ikev2-manager.globals.filter_aaaa|ikev2-manager.globals.ipv4_only)
+			ikev2-manager.globals.block_doh)
+				[ "${TEST_BLOCK_DOH:-${TEST_OVERVIEW:-0}}" = 1 ] && printf '%s\n' 1 ;;
+			ikev2-manager.globals.block_doh_hosts)
+				[ "${TEST_BLOCK_DOH_HOSTS:-0}" = 1 ] && printf '%s\n' 1 ;;
+			ikev2-manager.globals.filter_aaaa|ikev2-manager.globals.ipv4_only)
 				[ "${TEST_OVERVIEW:-0}" = 1 ] && printf '%s\n' 1 ;;
 			ikev2-manager.client.enabled) printf '%s\n' 1 ;;
 			ikev2-manager.client.remote_address) printf '%s\n' vpn.example.test ;;
@@ -405,10 +409,14 @@ esac
 EOF
 printf '%s\n' '#!/bin/sh' 'exit 0' >"$tmp/bin/lsmod"
 chmod 755 "$tmp/bin/nft" "$tmp/bin/lsmod"
-overview="$(PATH="$tmp/bin:$PATH" TEST_OVERVIEW=1 run_manager overview)"
+overview="$(PATH="$tmp/bin:$PATH" TEST_OVERVIEW=1 TEST_BLOCK_DOH_HOSTS=1 run_manager overview)"
 for field in dns_hijack=active dns_hijack_packets=11 dot_block=active dot_block_packets=8 \
-	doh_block=configured doh_block_packets=0 filter_aaaa=1 ipv4_only=1; do
+	doh_block=configured doh_block_packets=0 block_doh_hosts=1 filter_aaaa=1 ipv4_only=1; do
 	printf '%s\n' "$overview" | grep -Fxq "$field"
+done
+overview_no_doh="$(PATH="$tmp/bin:$PATH" TEST_OVERVIEW=1 TEST_BLOCK_DOH=0 TEST_BLOCK_DOH_HOSTS=1 run_manager overview)"
+for field in doh_block=missing doh_block_packets=0 block_doh_hosts=0; do
+	printf '%s\n' "$overview_no_doh" | grep -Fxq "$field"
 done
 
 printf 'client transaction tests OK\n'
