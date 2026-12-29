@@ -774,14 +774,31 @@ const setupArgsTest = Promise.resolve(confirmApplyBtn.listeners.click()).then(fu
 		fail('setup.js set-async did not clear block_doh_hosts when block_doh is unchecked: ' + JSON.stringify(lastSetAsyncArgs));
 });
 
-// Use fastest button probes country servers, selects the lowest-RTT host, and fills backup servers.
+// Use fastest button probes all country servers in batches of <=10, selects the lowest-RTT host even past index 10, and fills backup servers.
+const probedBatches = [];
+let probedCount = 0;
+let fastestExpectedHost = '';
 const fastestFs = {
 	exec: function(helper, args) {
 		if (args && args[0] === 'probe-servers') {
 			const hosts = String(args[1] || '').split(',').filter(Boolean);
-			const lines = hosts.map(function(h, idx) {
-				const rtt = idx === 1 ? 28 : (idx === 0 ? 115 : (45 + idx * 10));
-				return 'host=' + h + '\tok=1\trtt=' + rtt + '\tip=198.51.100.' + (idx + 1);
+			if (hosts.length > 10)
+				fail('probe-servers batch exceeded backend cap of 10: ' + hosts.length);
+			probedBatches.push(hosts.length);
+			const lines = hosts.map(function(h) {
+				const globalIdx = probedCount++;
+				let rtt = 60 + (globalIdx % 40);
+				if (globalIdx === 35) {
+					rtt = 14;
+					fastestExpectedHost = h;
+				} else if (globalIdx === 12) {
+					rtt = 21;
+				} else if (globalIdx === 24) {
+					rtt = 25;
+				} else if (globalIdx === 48) {
+					rtt = 29;
+				}
+				return 'host=' + h + '\tok=1\trtt=' + rtt + '\tip=198.51.100.' + ((globalIdx % 200) + 1);
 			});
 			return Promise.resolve({ code: 0, stdout: lines.join('\n') + '\n' });
 		}
@@ -820,9 +837,19 @@ if (!useFastestBtn) fail('Use fastest button missing in city panel');
 const backupInput = allFastestNodes.filter(n => n.tagName === 'INPUT' && n.attrs && n.attrs.placeholder === 'nl.windscribe.com de.windscribe.com')[0];
 if (!backupInput) fail('backup servers input missing for Use fastest test');
 const fastestTest = useFastestBtn.listeners.click().then(function() {
+	if (probedCount !== 52 || probedBatches.length !== 6)
+		fail('Use fastest did not probe all 52 US servers in 6 batches: count=' + probedCount + ' batches=' + JSON.stringify(probedBatches));
+	const selectedCity = walkAll(fastestPage, []).filter(n => n.attrs && n.attrs['data-host'] === fastestExpectedHost && n.attrs['aria-pressed'] === 'true')[0];
+	if (!selectedCity)
+		fail('Use fastest did not select fastest server past index 10: ' + fastestExpectedHost);
 	const backups = (backupInput.value || '').trim().split(/\s+/).filter(Boolean);
 	if (backups.length !== 3)
 		fail('Use fastest did not populate 3 backup servers, got: ' + backupInput.value);
+	// Repeat click should reuse cached RTTs without issuing extra probe-servers calls.
+	return useFastestBtn.listeners.click();
+}).then(function() {
+	if (probedBatches.length !== 6)
+		fail('Use fastest re-probed already-cached servers: batches=' + JSON.stringify(probedBatches));
 });
 
 const expectedKinds = [ 'cert', 'key', 'ca' ];

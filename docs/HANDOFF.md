@@ -7,7 +7,7 @@ Status snapshot as of `2026-12-29` for continuing work on `saeedt20/ikevwrt`.
 - **Default branch:** `main`.
 - **Current package identity (`release.env` and `Makefile`):**
   - `PKG_NAME=luci-app-ikev2-manager`
-  - `PKG_VERSION=1.14.7`
+  - `PKG_VERSION=1.14.8`
   - `PKG_RELEASE=` (empty)
   - `PKG_ARCH=all` (IPK); target-specific OpenWrt APK reports `aarch64_cortex-a53`
 - **Target hardware profile (`apk-feed.env`):**
@@ -19,6 +19,7 @@ Status snapshot as of `2026-12-29` for continuing work on `saeedt20/ikevwrt`.
   - SDK SHA-256: `42c9befba9da5d98c56a73bdeafca58e4c988bea7771ea6c048c7a23797f4bfb`
   - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`)
   - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` synced on `2026-12-25` (never readable outside Actions)
+- **Completed in 1.14.8:** Batched full-country server latency probing (sequential chunks of 10 with live RTT badges, progress status, mutual button lock, and country-switch cancellation) in `client.js` (`client-v21.js`), covering all 52 US and 11 CA servers for both **Test latency** and **Use fastest**. See [release notes](RELEASE-1.14.8.md).
 - **Completed in 1.14.7:** Split TCP (`reject with tcp reset`) and UDP (ICMP `reject`) rules for DoT (`dot_forward`, `dot_fakeip_input`) and DoH (`doh_forward`) across IPv4 and IPv6 so blocked encrypted-DNS clients fail fast instead of stalling on SYN retries, with `runtime_schema=9` upgrade reconciliation. See [release notes](RELEASE-1.14.7.md).
 - **Completed in 1.14.6:** Corrected ControlD/Mullvad DoH denylist hostnames with tracked future-safe cleanup (`runtime_schema=8`), added Cloudflare/Mozilla hostname-fronted IPv6 DoH addresses, gated `block_doh_hosts` consistently in `setup.js` (`setup-v21.js`) and `overview`, and wired `release.yml` to publish notes from `docs/RELEASE-<version>.md`. See [release notes](RELEASE-1.14.6.md).
 - **Completed in 1.14.5:** Grouped peer DNS diagnostics, dual-stack DNS policy across uplinks, optional DoH hostname blocking, and transactional DNS policy reconciliation for runtime schema 7. See [release notes](RELEASE-1.14.5.md).
@@ -82,11 +83,11 @@ Status snapshot as of `2026-12-29` for continuing work on `saeedt20/ikevwrt`.
 Keep these synchronized across `menu.json`, `Makefile`, `scripts/stage-package.sh`, `docs/MAP.md`, and every `'require ...'` line (enforced by `scripts/check-luci-ui-contract.sh`):
 
 - Shared module: `shared-v26.js` (`STYLE_ID = 'ikev2-manager-styles-v13'`)
-- Overview: `setup-v19.js`
-- Outbound tunnel: `client-v20.js`
+- Overview: `setup-v21.js`
+- Outbound tunnel: `client-v21.js`
 - Policy Routing: `editor-v19.js`
 - Status widget: `06_ikev2-manager-v4.js`
-- `Makefile` `postinst` and `scripts/stage-package.sh` clean up superseded `v23–v25`, `v15–v19`, and `v1–v3` assets.
+- `Makefile` `postinst` and `scripts/stage-package.sh` clean up superseded `v23–v25`, `v15–v20`, and `v1–v3` assets.
 
 ## Verification status
 

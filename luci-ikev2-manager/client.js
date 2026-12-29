@@ -1009,30 +1009,58 @@ function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, on
 			return E('div', { 'class': 'ikev2-city-item' }, [ btn, starBtn ]);
 		});
 
+		var PROBE_BATCH_SIZE = 10;
 		var probeResult = common.inlineResult();
-		function probeCountryServers() {
-			var hosts = country.servers.slice(0, 10).map(function(s) { return s.host; });
-			return common.execChecked(helper, [ 'probe-servers', hosts.join(',') ],
-				_('Latency test failed')).then(function(response) {
-				((response && response.stdout) || '').replace(/\r/g, '').split('\n').forEach(function(line) {
-					if (!line.trim()) return;
-					var rec = {};
-					line.split('\t').forEach(function(part) {
-						var eq = part.indexOf('=');
-						if (eq > 0) rec[part.slice(0, eq)] = part.slice(eq + 1);
+		function probeCountryServers(hostsToProbe, onProgress) {
+			var hosts = (hostsToProbe || country.servers.map(function(s) { return s.host; })).slice();
+			var total = hosts.length;
+			if (!total)
+				return Promise.resolve(true);
+			var done = 0;
+			var idx = 0;
+			function nextBatch() {
+				if (activeCountry !== country)
+					return Promise.resolve(false);
+				if (idx >= total)
+					return Promise.resolve(true);
+				var batch = hosts.slice(idx, idx + PROBE_BATCH_SIZE);
+				idx += batch.length;
+				return common.execChecked(helper, [ 'probe-servers', batch.join(',') ],
+					_('Latency test failed')).then(function(response) {
+					((response && response.stdout) || '').replace(/\r/g, '').split('\n').forEach(function(line) {
+						if (!line.trim()) return;
+						var rec = {};
+						line.split('\t').forEach(function(part) {
+							var eq = part.indexOf('=');
+							if (eq > 0) rec[part.slice(0, eq)] = part.slice(eq + 1);
+						});
+						if (rec.host) {
+							rttByHost[rec.host] = rec;
+							if (rttNodes[rec.host])
+								formatRttNode(rttNodes[rec.host], rec);
+						}
 					});
-					if (rec.host) {
-						rttByHost[rec.host] = rec;
-						if (rttNodes[rec.host])
-							formatRttNode(rttNodes[rec.host], rec);
-					}
+					done += batch.length;
+					if (activeCountry !== country)
+						return false;
+					if (onProgress && done < total)
+						onProgress(done, total);
+					return nextBatch();
 				});
-			});
+			}
+			if (onProgress && total > PROBE_BATCH_SIZE)
+				onProgress(0, total);
+			return nextBatch();
 		}
 		var probeBtn = E('button', {
 			'type': 'button',
 			'class': 'cbi-button'
 		}, [ _('Test latency') ]);
+		var useFastestBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button',
+			'data-action': 'use-fastest'
+		}, [ _('Use fastest') ]);
 		probeBtn.addEventListener('click', function() {
 			return common.runAction({
 				button: probeBtn,
@@ -1040,27 +1068,37 @@ function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, on
 				busy: _('Probing...'),
 				failure: _('Probe failed'),
 				run: function() {
-					return probeCountryServers().then(function() {
-						probeResult.clear();
+					useFastestBtn.disabled = true;
+					return probeCountryServers(null, function(done, total) {
+						probeResult.busy(_('Probing %d/%d...').format(done, total));
+					}).then(function(completed) {
+						useFastestBtn.disabled = false;
+						if (completed)
+							probeResult.clear();
+					}, function(err) {
+						useFastestBtn.disabled = false;
+						throw err;
 					});
 				}
 			});
 		});
-		var useFastestBtn = E('button', {
-			'type': 'button',
-			'class': 'cbi-button',
-			'data-action': 'use-fastest'
-		}, [ _('Use fastest') ]);
 		useFastestBtn.addEventListener('click', function() {
-			var testable = country.servers.slice(0, 10);
-			var needsProbe = testable.some(function(srv) { return !rttByHost[srv.host]; });
+			var testable = country.servers;
+			var missing = testable.filter(function(srv) { return !rttByHost[srv.host]; })
+				.map(function(srv) { return srv.host; });
 			return common.runAction({
 				button: useFastestBtn,
 				result: probeResult,
 				busy: _('Finding fastest...'),
 				failure: _('Probe failed'),
 				run: function() {
-					return (needsProbe ? probeCountryServers() : Promise.resolve()).then(function() {
+					probeBtn.disabled = true;
+					return (missing.length ? probeCountryServers(missing, function(done, total) {
+						probeResult.busy(_('Finding fastest (%d/%d)...').format(done, total));
+					}) : Promise.resolve(true)).then(function(completed) {
+						probeBtn.disabled = false;
+						if (!completed || activeCountry !== country)
+							return;
 						var ranked = testable.map(function(srv) {
 							var rec = rttByHost[srv.host];
 							var ms = rec && rec.ok === '1' && rec.rtt ? Number(rec.rtt) : NaN;
@@ -1081,6 +1119,9 @@ function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, on
 						else
 							probeResult.ok(_('Selected %s (%d ms). Save to apply.')
 								.format(best.srv.city, best.rtt));
+					}, function(err) {
+						probeBtn.disabled = false;
+						throw err;
 					});
 				}
 			});

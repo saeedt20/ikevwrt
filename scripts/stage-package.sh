@@ -89,7 +89,7 @@ install_file 644 luci-ikev2-manager/status-widget.js \
 # what the -vN suffixes are for.
 for view in client; do
 	install_file 644 "luci-ikev2-manager/$view.js" \
-		"/www/luci-static/resources/view/ikev2-manager/$view-v20.js"
+		"/www/luci-static/resources/view/ikev2-manager/$view-v21.js"
 done
 install_file 644 luci-ikev2-manager/setup.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v21.js
@@ -180,6 +180,7 @@ rm -f /www/luci-static/resources/ikev2-manager/shared-v23.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v17.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v18.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v19.js \
+	/www/luci-static/resources/view/ikev2-manager/client-v20.js \
 	/www/luci-static/resources/view/ikev2-domains/editor-v17.js \
 	/www/luci-static/resources/view/ikev2-domains/editor-v18.js
 rm -rf /tmp/luci-modulecache

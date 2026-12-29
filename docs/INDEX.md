@@ -444,7 +444,7 @@ those whole is cheap enough.
 427  cmd_networks  - List logical OpenWrt networks that have an IPv4 subnet, as name=CIDR lines.
 448  cmd_zones  - List firewall zones as name=network1 network2 lines. Keeping this beside the
 
-## luci-ikev2-manager/client.js - 2394 lines
+## luci-ikev2-manager/client.js - 2435 lines
 
 112  input
 121  splitDnsList
@@ -488,26 +488,27 @@ those whole is cheap enough.
 930  formatRttNode
 946  renderCityPanel
 956  selectServerRecord
-1013  probeCountryServers
-1110  selectCountry
-1135  updateFilter
-1242  liveCard
-1270  updateConnectionView
-1356  refreshClientState
-1402  materialPicker
-1470  updateAuthFields
-1539  findTunnelDnsProvider
-1549  selectTunnelDnsProvider
-1664  writeClientInput
-1704  runClientInputJob
-1834  segmentBlock  - One block per segment. Everything a block needs - fields,
-1879  segmentProtocol  - The stored protocol summarises the group rather than constraining
-1894  runSegment
-1983  renderSegments
-1999  refreshSegments
-2010  syncDnsVisibility
-2019  updateDnsState
-2189  row
+1014  probeCountryServers
+1021  nextBatch
+1151  selectCountry
+1176  updateFilter
+1283  liveCard
+1311  updateConnectionView
+1397  refreshClientState
+1443  materialPicker
+1511  updateAuthFields
+1580  findTunnelDnsProvider
+1590  selectTunnelDnsProvider
+1705  writeClientInput
+1745  runClientInputJob
+1875  segmentBlock  - One block per segment. Everything a block needs - fields,
+1920  segmentProtocol  - The stored protocol summarises the group rather than constraining
+1935  runSegment
+2024  renderSegments
+2040  refreshSegments
+2051  syncDnsVisibility
+2060  updateDnsState
+2230  row
 
 ## luci-ikev2-manager/ikev2-manager.sh - 2301 lines
 
