@@ -9,6 +9,8 @@ domain_file="${IKEV2_DOMAIN_FILE:-/etc/pbr-ikev2-domains.txt}"
 config_file="${IKEV2_DOMAIN_CONFIG:-/etc/ikev2-manager/domain-router.json}"
 ruleset_file="${IKEV2_DOMAIN_RULESET:-/etc/ikev2-manager/domain-router-rules.json}"
 iran_ruleset_file="${IKEV2_IRAN_RULESET:-/etc/ikev2-manager/domain-router-iran-rules.json}"
+iran_dns_ruleset_file="${IKEV2_IRAN_DNS_RULESET:-/etc/ikev2-manager/domain-router-iran-dns-rules.json}"
+resolv_auto_file="${IKEV2_RESOLV_AUTO:-/tmp/resolv.conf.d/resolv.conf.auto}"
 work_dir="${IKEV2_DOMAIN_WORK_DIR:-/etc/ikev2-manager/domain-router}"
 state_file="${IKEV2_DOMAIN_STATE:-/var/run/ikev2-domain-router.status}"
 tunnel_dns_state="${IKEV2_TUNNEL_DNS_STATE:-/var/run/ikev2-tunnel-dns.state}"
@@ -249,7 +251,137 @@ excluded_sources() {
 	device_addresses exclude
 }
 
+valid_unicast_ipv4() {
+	printf '%s\n' "${1:-}" | awk -F. '
+		NF != 4 { exit 1 }
+		{
+			for (i = 1; i <= 4; i++)
+				if ($i !~ /^[0-9]+$/ || $i < 0 || $i > 255)
+					exit 1
+			if ($1 == 0 || $1 == 127 || ($1 == 169 && $2 == 254) || $1 >= 224)
+				exit 1
+		}
+	'
+}
+
+tunnel_route_up() {
+	[ "${IKEV2_TEST_TUNNEL_UP:-0}" = 1 ] && return 0
+	ip -4 route show table pbr_ikev2out 2>/dev/null |
+		grep -Eq '^default dev ipsec-out( |$)'
+}
+
+client_peer_hostnames() {
+	local raw
+	raw="$(getv client remote_address) $(getv client backup_servers)"
+	printf '%s\n' "$raw" | awk '
+		{
+			gsub(/,/, " ")
+			for (w = 1; w <= NF; w++) {
+				h = tolower($w)
+				sub(/^\.+/, "", h)
+				sub(/\.+$/, "", h)
+				if (h == "" || length(h) > 253 || index(h, ":") > 0)
+					continue
+				if (h ~ /^[0-9.]+$/ || h !~ /^[a-z0-9.-]+$/)
+					continue
+				n = split(h, labels, ".")
+				ok = (n >= 2)
+				for (i = 1; i <= n && ok; i++) {
+					if (labels[i] == "" || length(labels[i]) > 63 ||
+					    (labels[i] !~ /^[a-z0-9][a-z0-9-]*[a-z0-9]$/ &&
+					     labels[i] !~ /^[a-z0-9]$/))
+						ok = 0
+				}
+				if (ok && !(h in seen)) {
+					seen[h] = 1
+					print h
+				}
+			}
+		}
+	' | sort -u
+}
+
+wan_bootstrap_dns_servers() {
+	local interface candidate clean host count=0 seen=' '
+	if [ "$(defaultv dns managed 0)" = 1 ]; then
+		printf '%s\n' '127.0.0.1#5453'
+		return 0
+	fi
+	interface="$(defaultv globals wan_interface wan)"
+	for candidate in $(ubus call "network.interface.$interface" status 2>/dev/null |
+		jsonfilter -e '@["dns-server"][*]' 2>/dev/null || true); do
+		valid_unicast_ipv4 "$candidate" || continue
+		case "$seen" in *" $candidate "*) continue ;; esac
+		seen="$seen$candidate "
+		printf '%s\n' "$candidate"
+		count=$((count + 1))
+		[ "$count" -lt 2 ] || return 0
+	done
+	if [ "$count" -eq 0 ]; then
+		for candidate in $(awk '$1 == "nameserver" { print $2 }' \
+			"$resolv_auto_file" 2>/dev/null || true); do
+			valid_unicast_ipv4 "$candidate" || continue
+			case "$seen" in *" $candidate "*) continue ;; esac
+			seen="$seen$candidate "
+			printf '%s\n' "$candidate"
+			count=$((count + 1))
+			[ "$count" -lt 2 ] || return 0
+		done
+	fi
+	if [ "$count" -eq 0 ]; then
+		for candidate in $(uci -q get "$config.dns.tunnel_prev_server" 2>/dev/null || true) \
+			$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true); do
+			case "$candidate" in
+				'' | *@ipsec-out | 127.0.0.1 | 127.0.0.1#* | "$dns_address" | "$dns_address"#*)
+					continue
+					;;
+				/*)
+					clean="${candidate##*/}"
+					;;
+				*)
+					clean="$candidate"
+					;;
+			esac
+			clean="${clean%%@*}"
+			host="${clean%%#*}"
+			valid_unicast_ipv4 "$host" || continue
+			case "$seen" in *" $host "*) continue ;; esac
+			seen="$seen$host "
+			printf '%s\n' "$host"
+			count=$((count + 1))
+			[ "$count" -lt 2 ] || return 0
+		done
+	fi
+	[ "$count" -gt 0 ]
+}
+
+dnsmasq_segment_entries() {
+	local section enabled domains port suffix decorated
+	[ "$(defaultv dns managed 0)" = 1 ] || return 0
+	for section in $(uci show "$config" 2>/dev/null |
+		sed -n "s/^${config}\.\([^.=]*\)=dns_segment\$/\1/p"); do
+		enabled="$(defaultv "$section" enabled 1)"
+		[ "$enabled" = 1 ] || continue
+		domains="$(getv "$section" domains)"
+		port="$(getv "$section" port)"
+		case "$port" in '' | *[!0-9]*) continue ;; esac
+		decorated=''
+		for suffix in $domains; do
+			suffix="${suffix#.}"
+			[ -n "$suffix" ] || continue
+			decorated="$decorated/$suffix"
+		done
+		[ -n "$decorated" ] || continue
+		printf '%s/127.0.0.1#%s\n' "$decorated" "$port"
+	done
+}
+
 upstream_dns() {
+	local servers noresolv saw_tunnel_server=0 server clean host port first
+	if [ "$(defaultv dns managed 0)" = 1 ]; then
+		printf '127.0.0.1 5453\n'
+		return 0
+	fi
 	if [ "$(defaultv domains dns_saved 0)" = 1 ]; then
 		servers="$(uci -q get "$config.domains.prev_server" 2>/dev/null || true)"
 		noresolv="$(defaultv domains prev_noresolv 0)"
@@ -262,23 +394,36 @@ upstream_dns() {
 			/* | 127.0.0.1 | 127.0.0.1#53 | "$dns_address" | "$dns_address#$dns_port")
 				continue
 				;;
+			*@ipsec-out)
+				saw_tunnel_server=1
+				continue
+				;;
 		esac
-		host="${server%%#*}"
-		port="${server#*#}"
-		[ "$port" != "$server" ] || port=53
+		clean="${server%%@*}"
+		host="${clean%%#*}"
+		port="${clean#*#}"
+		[ "$port" != "$clean" ] || port=53
 		if printf '%s\n' "$host" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' &&
 		   printf '%s\n' "$port" | grep -Eq '^[0-9]+$'; then
 			printf '%s %s\n' "$host" "$port"
 			return 0
 		fi
 	done
-	if [ "$noresolv" != 1 ]; then
+	if [ "$noresolv" != 1 ] || [ "$saw_tunnel_server" = 1 ]; then
 		host="$(awk '$1 == "nameserver" && $2 ~ /^[0-9]+\./ { print $2; exit }' \
-			/tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null)"
+			"$resolv_auto_file" 2>/dev/null)"
 		case "$host" in
 			'' | 127.0.0.1 | "$dns_address") ;;
 			*) printf '%s 53\n' "$host"; return 0 ;;
 		esac
+	fi
+	first="$(wan_bootstrap_dns_servers 2>/dev/null | head -n1 || true)"
+	if [ -n "$first" ]; then
+		host="${first%%#*}"
+		port="${first#*#}"
+		[ "$port" != "$first" ] || port=53
+		printf '%s %s\n' "$host" "$port"
+		return 0
 	fi
 	die 'Unable to determine the DNS upstream used before FakeIP'
 }
@@ -450,21 +595,31 @@ render_ruleset() {
 			die 'Iran direct lists are missing'
 		iran_sig_file="${iran_ruleset_file}.sha256"
 		iran_sig="$(sha256sum "$iran_domains" "$iran_cidrs" 2>/dev/null | awk '{ printf "%s ", $1 }')"
-		if [ -s "$iran_ruleset_file" ] && [ -n "$iran_sig" ] &&
+		if [ -s "$iran_ruleset_file" ] && [ -s "$iran_dns_ruleset_file" ] &&
+		   [ -n "$iran_sig" ] &&
 		   [ "$(cat "$iran_sig_file" 2>/dev/null || true)" = "$iran_sig" ]; then
 			return 0
 		fi
-		if ! {
+		iran_dom_json="$(mktemp)" || die 'Unable to render Iran direct ruleset'
+		if ! json_array_file "$iran_domains" >"$iran_dom_json" ||
+		   ! {
 			printf '{"version":3,"rules":[{"domain_suffix":' &&
-			json_array_file "$iran_domains" &&
+			cat "$iran_dom_json" &&
+			printf '}]}\n'
+		} >"${iran_dns_ruleset_file}.new" ||
+		   ! {
+			printf '{"version":3,"rules":[{"domain_suffix":' &&
+			cat "$iran_dom_json" &&
 			printf ',"ip_cidr":' &&
 			json_array_file "$iran_cidrs" &&
 			printf '}]}\n'
 		} >"${iran_ruleset_file}.new"; then
-			rm -f "${iran_ruleset_file}.new"
+			rm -f "$iran_dom_json" "${iran_dns_ruleset_file}.new" "${iran_ruleset_file}.new"
 			die 'Unable to render Iran direct ruleset'
 		fi
-		chmod 600 "${iran_ruleset_file}.new"
+		rm -f "$iran_dom_json"
+		chmod 600 "${iran_dns_ruleset_file}.new" "${iran_ruleset_file}.new"
+		mv "${iran_dns_ruleset_file}.new" "$iran_dns_ruleset_file"
 		mv "${iran_ruleset_file}.new" "$iran_ruleset_file"
 		[ -z "$iran_sig" ] || printf '%s\n' "$iran_sig" >"$iran_sig_file"
 	fi
@@ -527,13 +682,26 @@ EOF
 	fi
 	segment_server_blocks="$(dns_segment_server_blocks)"
 	segment_rule_blocks="$(dns_segment_rule_blocks)"
+	peer_dns_rule=''
+	if [ "$(defaultv client enabled 0)" = 1 ]; then
+		peer_hosts="$(client_peer_hostnames)"
+		if [ -n "$peer_hosts" ]; then
+			peer_domains_json="$(json_array_words $peer_hosts)"
+			peer_dns_rule='
+      {
+        "domain": '"$peer_domains_json"',
+        "action": "route",
+        "server": "upstream"
+      },'
+		fi
+	fi
 	iran_dns_rule=''
 	iran_route_rule=''
 	iran_ruleset_entry=''
 	if [ "$(defaultv domains iran_direct 0)" = 1 ]; then
 		iran_dns_rule='
       {
-        "rule_set": [ "iran-direct" ],
+        "rule_set": [ "iran-direct-dns" ],
         "action": "route",
         "server": "upstream"
       },'
@@ -550,6 +718,12 @@ EOF
         "tag": "iran-direct",
         "format": "source",
         "path": "'"$iran_ruleset_file"'"
+      },
+      {
+        "type": "local",
+        "tag": "iran-direct-dns",
+        "format": "source",
+        "path": "'"$iran_dns_ruleset_file"'"
       }'
 	fi
 	# Ordinary names are resolved over WAN, where per-protocol DNS filtering is
@@ -614,6 +788,7 @@ EOF
       }
     ],
     "rules": [
+$peer_dns_rule
 $iran_dns_rule
       {
         "rule_set": [ "ikev2-domains" ],
@@ -927,6 +1102,256 @@ EOF
 	fi
 }
 
+save_standard_tunnel_dns() {
+	local prev_noresolv prev_servers has_tunnel=0 has_plain=0 kept='' s peer_hosts
+	local dom_part is_peer p
+	[ "$(defaultv dns tunnel_dns_saved 0)" = 1 ] && return 0
+	prev_noresolv="$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)"
+	prev_servers="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+	for s in $prev_servers; do
+		case "$s" in
+			*@ipsec-out) has_tunnel=1 ;;
+		esac
+	done
+	if [ "$has_tunnel" = 1 ]; then
+		peer_hosts="$(client_peer_hostnames)"
+		for s in $prev_servers; do
+			case "$s" in
+				*@ipsec-out) continue ;;
+				/*)
+					dom_part="${s#/}"
+					dom_part="${dom_part%/*}"
+					is_peer=0
+					if [ -n "$peer_hosts" ]; then
+						for p in $peer_hosts; do
+							case "/$dom_part/" in
+								*/"$p"/*) is_peer=1 ;;
+								*)
+									case "$p" in
+										*."${dom_part#*/}") is_peer=1 ;;
+										*)
+											if printf '%s\n' "$dom_part" | tr '/' '\n' | awk -v peer="$p" '
+												NF { d = tolower($0); sub(/^\.+/, "", d); if (d == peer || (length(peer) > length(d) && substr(peer, length(peer) - length(d)) == "." d)) found = 1 }
+												END { exit !found }
+											'; then
+												is_peer=1
+											fi
+											;;
+									esac
+									;;
+							esac
+							[ "$is_peer" = 0 ] || break
+						done
+					fi
+					[ "$is_peer" = 0 ] && [ "$dom_part" != 'ir' ] || continue
+					kept="${kept:+$kept }$s"
+					;;
+				127.0.0.1 | 127.0.0.1#53 | "$dns_address" | "$dns_address#$dns_port")
+					continue
+					;;
+				*)
+					has_plain=1
+					kept="${kept:+$kept }$s"
+					;;
+			esac
+		done
+		[ "$has_plain" = 1 ] || prev_noresolv=0
+		prev_servers="$kept"
+	fi
+	uci set "$config.dns.tunnel_dns_saved=1"
+	uci set "$config.dns.tunnel_prev_noresolv=$prev_noresolv"
+	uci -q delete "$config.dns.tunnel_prev_server" || true
+	for s in $prev_servers; do
+		uci add_list "$config.dns.tunnel_prev_server=$s"
+	done
+	uci commit "$config"
+}
+
+clear_standard_tunnel_dns_snapshot() {
+	local opt
+	for opt in tunnel_dns_saved tunnel_prev_noresolv tunnel_prev_server; do
+		uci -q delete "$config.dns.$opt" || true
+	done
+	uci commit "$config"
+}
+
+desired_standard_tunnel_dns_servers() {
+	local bootstrap host port peer_hosts wan_servers ws batch='' count=0 p
+	validate_tunnel_dns
+	for bootstrap in $(tunnel_dns_bootstrap); do
+		host="${bootstrap%:*}"
+		port="${bootstrap##*:}"
+		if [ "$port" = 53 ]; then
+			printf '%s@ipsec-out\n' "$host"
+		else
+			printf '%s#%s@ipsec-out\n' "$host" "$port"
+		fi
+	done
+	peer_hosts="$(client_peer_hostnames)"
+	wan_servers="$(wan_bootstrap_dns_servers 2>/dev/null || true)"
+	if [ -n "$peer_hosts" ]; then
+		[ -n "$wan_servers" ] || {
+			printf '%s\n' 'Unable to determine WAN bootstrap DNS for VPN server hostnames' >&2
+			return 1
+		}
+		for ws in $wan_servers; do
+			batch=''
+			count=0
+			for p in $peer_hosts; do
+				batch="$batch/$p"
+				count=$((count + 1))
+				if [ "$count" -ge 8 ]; then
+					printf '%s/%s\n' "$batch" "$ws"
+					batch=''
+					count=0
+				fi
+			done
+			[ -z "$batch" ] || printf '%s/%s\n' "$batch" "$ws"
+		done
+	fi
+	if [ "$(defaultv domains iran_direct 0)" = 1 ] && [ -n "$wan_servers" ]; then
+		for ws in $wan_servers; do
+			printf '/ir/%s\n' "$ws"
+		done
+	fi
+	dnsmasq_segment_entries
+}
+
+apply_standard_tunnel_dns() {
+	local verify_mode="${1:-sync}" desired_lines desired_flat current_noresolv current_flat
+	local old_noresolv old_servers s first_peer=''
+	desired_lines="$(desired_standard_tunnel_dns_servers)" || return 1
+	desired_flat="$(printf '%s\n' "$desired_lines" | tr '\n' ' ' | awk '{ $1=$1; print }')"
+	current_noresolv="$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)"
+	current_flat="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+	current_flat="$(printf '%s\n' "$current_flat" | awk '{ $1=$1; print }')"
+	if [ "$current_noresolv" = 1 ] && [ "$current_flat" = "$desired_flat" ]; then
+		if [ "$verify_mode" = strict ] || [ "$verify_mode" = probe ]; then
+			if tunnel_route_up; then
+				wait_for_query 127.0.0.1 openwrt.org || return 1
+			fi
+		fi
+		return 0
+	fi
+	old_noresolv="$current_noresolv"
+	old_servers="$current_flat"
+	save_standard_tunnel_dns || return 1
+	uci set dhcp.@dnsmasq[0].noresolv='1' || return 1
+	uci -q delete dhcp.@dnsmasq[0].server || true
+	for s in $desired_flat; do
+		uci add_list "dhcp.@dnsmasq[0].server=$s" || return 1
+	done
+	uci commit dhcp || return 1
+	if ! /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+		uci set "dhcp.@dnsmasq[0].noresolv=$old_noresolv" || true
+		uci -q delete dhcp.@dnsmasq[0].server || true
+		for s in $old_servers; do uci add_list "dhcp.@dnsmasq[0].server=$s" || true; done
+		uci commit dhcp || true
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		return 1
+	fi
+	first_peer="$(client_peer_hostnames | head -n1 || true)"
+	local ok=1
+	if tunnel_route_up; then
+		wait_for_query 127.0.0.1 openwrt.org || ok=0
+		if [ "$ok" = 1 ] && [ -n "$first_peer" ]; then
+			wait_for_query 127.0.0.1 "$first_peer" || ok=0
+		fi
+	else
+		if ! /etc/init.d/dnsmasq running >/dev/null 2>&1 &&
+		   ! listener_ready 127.0.0.1 53; then
+			ok=0
+		fi
+		if [ "$ok" = 1 ] && [ "$verify_mode" = strict ] && [ -n "$first_peer" ]; then
+			wait_for_query 127.0.0.1 "$first_peer" || ok=0
+		fi
+	fi
+	if [ "$ok" != 1 ]; then
+		uci set "dhcp.@dnsmasq[0].noresolv=$old_noresolv" || true
+		uci -q delete dhcp.@dnsmasq[0].server || true
+		for s in $old_servers; do uci add_list "dhcp.@dnsmasq[0].server=$s" || true; done
+		uci commit dhcp || true
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		return 1
+	fi
+	return 0
+}
+
+restore_standard_tunnel_dns() {
+	local target_noresolv target_servers current_noresolv current_flat target_flat has_tunnel=0 s
+	[ "$(defaultv domains engine nftset)" = fakeip ] && return 0
+	current_noresolv="$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)"
+	current_flat="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+	current_flat="$(printf '%s\n' "$current_flat" | awk '{ $1=$1; print }')"
+	if [ "$(defaultv dns managed 0)" = 1 ]; then
+		target_noresolv=1
+		target_servers="127.0.0.1#5453 $(dnsmasq_segment_entries | tr '\n' ' ')"
+		[ "$(defaultv dns tunnel_dns_saved 0)" != 1 ] || clear_standard_tunnel_dns_snapshot
+	elif [ "$(defaultv dns tunnel_dns_saved 0)" = 1 ]; then
+		target_noresolv="$(defaultv dns tunnel_prev_noresolv 0)"
+		target_servers="$(uci -q get "$config.dns.tunnel_prev_server" 2>/dev/null || true)"
+		clear_standard_tunnel_dns_snapshot
+	else
+		target_servers=''
+		for s in $current_flat; do
+			case "$s" in
+				*@ipsec-out) has_tunnel=1 ;;
+				*) target_servers="${target_servers:+$target_servers }$s" ;;
+			esac
+		done
+		[ "$has_tunnel" = 1 ] || return 0
+		target_noresolv=0
+	fi
+	target_flat="$(printf '%s\n' "$target_servers" | awk '{ $1=$1; print }')"
+	if [ "$current_noresolv" = "$target_noresolv" ] && [ "$current_flat" = "$target_flat" ]; then
+		return 0
+	fi
+	uci set "dhcp.@dnsmasq[0].noresolv=$target_noresolv" || return 1
+	uci -q delete dhcp.@dnsmasq[0].server || true
+	for s in $target_flat; do
+		uci add_list "dhcp.@dnsmasq[0].server=$s" || return 1
+	done
+	uci commit dhcp || return 1
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+}
+
+sync_tunnel_dns() {
+	local mode="${1:-sync}" prev_cfg
+	if [ "$(defaultv domains engine nftset)" = fakeip ]; then
+		/etc/init.d/ikev2-domain-router running >/dev/null 2>&1 || return 0
+		prev_cfg="$(mktemp)" || return 1
+		if [ -s "$config_file" ]; then
+			cp "$config_file" "$prev_cfg" || { rm -f "$prev_cfg"; return 1; }
+		else
+			: >"$prev_cfg"
+		fi
+		if ! ( render_config ); then
+			if [ -s "$prev_cfg" ]; then
+				cp "$prev_cfg" "${config_file}.restore" && mv "${config_file}.restore" "$config_file"
+			fi
+			rm -f "$prev_cfg"
+			return 1
+		fi
+		if [ -s "$prev_cfg" ] && cmp -s "$prev_cfg" "$config_file"; then
+			rm -f "$prev_cfg"
+			return 0
+		fi
+		if [ -s "$prev_cfg" ]; then
+			cp "$prev_cfg" "${config_file}.restore" && mv "${config_file}.restore" "$config_file"
+		fi
+		rm -f "$prev_cfg"
+		refresh
+		return $?
+	fi
+	if [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	   [ "$(defaultv client enabled 0)" = 1 ] &&
+	   [ "$(defaultv domains paused 0)" != 1 ]; then
+		apply_standard_tunnel_dns "$mode"
+	else
+		restore_standard_tunnel_dns
+	fi
+}
+
 # Opt-in: resolve ordinary names through the tunnel-bound resolver instead of
 # the WAN one. The change is validated the same way the router-traffic policy
 # is, and rolled back when the refreshed runtime does not resolve, because a bad
@@ -940,15 +1365,32 @@ set_tunnel_resolve() {
 		die 'Enable the outbound tunnel before resolving ordinary names through it'
 	uci set "$config.dns.tunnel_resolve=$value" &&
 		uci commit "$config" || die 'Unable to save the tunnel resolution policy'
-	if [ "$(defaultv domains engine nftset)" = fakeip ] &&
-	   { ! refresh || ! runtime_healthy || ! wait_for_dns; }; then
-		restored=1
-		uci set "$config.dns.tunnel_resolve=$old" &&
-			uci commit "$config" || restored=0
-		[ "$restored" = 0 ] || refresh >/dev/null 2>&1 || restored=0
-		[ "$restored" = 1 ] ||
-			die 'Tunnel resolution failed and automatic rollback was incomplete'
-		die 'Unable to apply tunnel resolution; previous setting restored'
+	if [ "$(defaultv domains engine nftset)" = fakeip ]; then
+		if ! refresh || ! runtime_healthy || ! wait_for_dns; then
+			restored=1
+			uci set "$config.dns.tunnel_resolve=$old" &&
+				uci commit "$config" || restored=0
+			[ "$restored" = 0 ] || refresh >/dev/null 2>&1 || restored=0
+			[ "$restored" = 1 ] ||
+				die 'Tunnel resolution failed and automatic rollback was incomplete'
+			die 'Unable to apply tunnel resolution; previous setting restored'
+		fi
+	elif [ "$value" = 1 ]; then
+		if ! apply_standard_tunnel_dns strict; then
+			restored=1
+			uci set "$config.dns.tunnel_resolve=$old" &&
+				uci commit "$config" || restored=0
+			[ "$restored" = 0 ] || restore_standard_tunnel_dns >/dev/null 2>&1 || restored=0
+			[ "$restored" = 1 ] ||
+				die 'Tunnel resolution failed and automatic rollback was incomplete'
+			die 'Unable to apply tunnel resolution; previous setting restored'
+		fi
+	else
+		if ! restore_standard_tunnel_dns; then
+			uci set "$config.dns.tunnel_resolve=$old" &&
+				uci commit "$config" || true
+			die 'Unable to restore previous DNS settings'
+		fi
 	fi
 }
 
@@ -1110,8 +1552,15 @@ validate_dns_server() {
 			return 1
 		}
 	fi
-	control='openwrt.org'
-	grep -qx "$control" "$domain_file" 2>/dev/null && control='example.com'
+	if [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	   [ "$(defaultv client enabled 0)" = 1 ] &&
+	   ! tunnel_route_up; then
+		control="$(client_peer_hostnames | head -n1 || true)"
+		[ -n "$control" ] || return 0
+	else
+		control='openwrt.org'
+		grep -qx "$control" "$domain_file" 2>/dev/null && control='example.com'
+	fi
 	control_ip="$(lookup_address "$control" "$server")"
 	[ -n "$control_ip" ] && ! is_fakeip "$control_ip" || {
 		printf 'Control domain did not receive a real address: %s -> %s\n' "$control" "${control_ip:-none}" >&2
@@ -1517,6 +1966,11 @@ deactivate() {
 	uci commit "$config"
 	/etc/init.d/ikev2-domain-router stop >/dev/null 2>&1 || return 1
 	/etc/init.d/ikev2-domain-router disable >/dev/null 2>&1 || return 1
+	if [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	   [ "$(defaultv client enabled 0)" = 1 ] &&
+	   [ "$(defaultv domains paused 0)" != 1 ]; then
+		apply_standard_tunnel_dns sync || true
+	fi
 	write_status disabled 'Standard nftset domain routing is active'
 }
 
@@ -1660,6 +2114,8 @@ case "${1:-}" in
 		;;
 	ensure) ensure_runtime >>"$log_file" 2>&1 ;;
 	tunnel-dns-check) with_lock tunnel_dns_check >>"$log_file" 2>&1 ;;
+	sync-tunnel-dns) init_config; with_lock sync_tunnel_dns "${2:-sync}" >>"$log_file" 2>&1 ;;
+	restore-tunnel-dns) init_config; with_lock restore_standard_tunnel_dns >>"$log_file" 2>&1 ;;
 	nft-start) nft_start ;;
 	nft-stop) nft_stop ;;
 	status) status ;;
@@ -1669,6 +2125,6 @@ case "${1:-}" in
 	tunnel-resolve) init_config; with_lock set_tunnel_resolve "${2:-}" ;;
 	log-level) init_config; with_lock set_log_level "${2:-}" ;;
 	*)
-		die 'Usage: ikev2-domain-router {render|check|prepare|refresh|refresh-rules|snapshot DIR|restore-snapshot DIR|adopt-upstream|activate|deactivate|pause|resume|fallback|activate-async|deactivate-async|refresh-async|diagnostic-start 30..300|ensure|tunnel-dns-check|nft-start|nft-stop|status|router-traffic 0|1|tunnel-resolve 0|1|log-level LEVEL}'
+		die 'Usage: ikev2-domain-router {render|check|prepare|refresh|refresh-rules|snapshot DIR|restore-snapshot DIR|adopt-upstream|activate|deactivate|pause|resume|fallback|activate-async|deactivate-async|refresh-async|diagnostic-start 30..300|ensure|tunnel-dns-check|sync-tunnel-dns [sync|probe]|restore-tunnel-dns|nft-start|nft-stop|status|router-traffic 0|1|tunnel-resolve 0|1|log-level LEVEL}'
 		;;
 esac

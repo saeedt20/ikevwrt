@@ -485,7 +485,7 @@ device_stop_line="$(printf '%s\n' "$remove_managed_body" | grep -n 'device_runti
 }
 grep -Fq 'dependencies_ok=' "$root/ikev2-manager-runtime/ikev2-manager-system.sh"
 grep -Fq 'dependenciesReady(doctor)' "$root/luci-ikev2-manager/setup.js"
-grep -Fq "enabled.disabled = value.configured !== '1' && !ready" \
+grep -Fq "enabled.disabled = !configLoaded || (value.configured !== '1' && !ready)" \
 	"$root/luci-ikev2-manager/setup.js"
 printf '%s\n' "$remove_managed_body" | grep -Fq 'device_pbr_clear'
 disabled_check="$(sed -n '/^disabled_runtime_absent() {/,/^}/p' \

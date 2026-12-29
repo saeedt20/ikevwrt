@@ -98,6 +98,9 @@ run_restart() {
 	TEST_PBR_ENABLED="${TEST_PBR_ENABLED:-1}" \
 	TEST_PBR_CHAIN_MISSING="${TEST_PBR_CHAIN_MISSING:-0}" \
 	TEST_PBR_RULE_PRESENT="${TEST_PBR_RULE_PRESENT:-0}" \
+	TEST_CLIENT_ENABLED="${TEST_CLIENT_ENABLED:-0}" \
+	TEST_TUNNEL_RESOLVE="${TEST_TUNNEL_RESOLVE:-0}" \
+	TEST_REMOTE_ADDR="${TEST_REMOTE_ADDR:-}" \
 	TEST_PBR_STATE="$tmp/pbr.state" \
 	IKEV2_PBR_RESTART_LOCK="$tmp/restart.lock" \
 	IKEV2_ACTION_LOCK="$tmp/action.lock" \
@@ -112,7 +115,7 @@ run_restart() {
 	IKEV2_DOMAIN_ROUTER_HELPER="$tmp/bin/domain-router" \
 	IKEV2_XFRM_INIT="$tmp/bin/xfrm" \
 	IKEV2_PBR_INIT="$tmp/bin/pbr-init" \
-	IKEV2_SYNC_VIPS="$tmp/bin/unused-sync-vips" \
+	IKEV2_SYNC_VIPS="${IKEV2_SYNC_VIPS:-$tmp/bin/unused-sync-vips}" \
 	IKEV2_PBR_USER="$tmp/bin/pbr-user" \
 	IKEV2_DISCORD_VOICE="$tmp/bin/discord" \
 		sh "$root/luci-ikev2-domains/restart-pbr.sh" --wait
@@ -174,5 +177,39 @@ if TEST_PBR_ONESHOT=1 TEST_PBR_RULE_PRESENT=1 TEST_PBR_CHAIN_MISSING=1 run_resta
 	printf '%s\n' 'stopped oneshot PBR without nft chain was accepted' >&2
 	exit 1
 fi
+
+# With tunnel_resolve=1 and the tunnel down, openwrt.org fails closed; PBR
+# restart must verify the VPN peer hostname instead of failing on openwrt.org.
+cat >"$tmp/bin/uci" <<'EOF'
+#!/bin/sh
+while [ "${1:-}" = -q ]; do shift; done
+case "${1:-}:${2:-}" in
+	get:ikev2-manager.globals.configured) echo 1 ;;
+	get:ikev2-manager.client.enabled) printf '%s\n' "${TEST_CLIENT_ENABLED:-0}" ;;
+	get:ikev2-manager.client.remote_address) printf '%s\n' "${TEST_REMOTE_ADDR:-}" ;;
+	get:ikev2-manager.client.backup_servers) printf '%s\n' "${TEST_BACKUP_ADDRS:-}" ;;
+	get:ikev2-manager.dns.tunnel_resolve) printf '%s\n' "${TEST_TUNNEL_RESOLVE:-0}" ;;
+	get:ikev2-manager.domains.paused) echo 0 ;;
+	get:ikev2-manager.domains.engine) echo nftset ;;
+	get:pbr.config.enabled) printf '%s\n' "${TEST_PBR_ENABLED:-1}" ;;
+	export:pbr) printf 'config pbr config\n\toption enabled 1\n' ;;
+	*) exit 1 ;;
+esac
+EOF
+cat >"$tmp/bin/nslookup" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = 'iad-481-ike.whiskergalaxy.com' ] || exit 1
+printf 'Name: %s\nAddress 1: 198.51.100.42\n' "$1"
+EOF
+cat >"$tmp/bin/sync-vips" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod 755 "$tmp/bin/uci" "$tmp/bin/nslookup" "$tmp/bin/sync-vips"
+rm -f "$tmp/pbr.signature"
+IKEV2_SYNC_VIPS="$tmp/bin/sync-vips" \
+TEST_PBR_ONESHOT=1 TEST_PBR_RULE_PRESENT=1 \
+TEST_TUNNEL_RESOLVE=1 TEST_CLIENT_ENABLED=1 \
+TEST_REMOTE_ADDR='iad-481-ike.whiskergalaxy.com' run_restart
 
 printf '%s\n' 'PBR restart tests OK'

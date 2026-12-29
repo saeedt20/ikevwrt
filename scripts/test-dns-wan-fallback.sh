@@ -186,4 +186,40 @@ run_case segment-rollback 'udp://192.0.2.53:53' 1 \
 	[ ! -e "$case_dir/events" ]
 )
 
+# Exercise the real dns_query_ok() against BusyBox nslookup output (`Address 1:`).
+sed -n '/^dns_query_ok() {/,/^}/p' "$system" >"$tmp/dns-query-ok.sh"
+cat >"$tmp/bin/nslookup" <<'EOF'
+#!/bin/sh
+if [ "${TEST_DNS_FAIL:-0}" = 1 ]; then
+	cat <<'NX'
+Server:		127.0.0.1
+Address:	127.0.0.1#53
+
+** server can't find openwrt.org: NXDOMAIN
+NX
+	exit 1
+fi
+cat <<'ANSWER'
+Server:		127.0.0.1
+Address:	127.0.0.1#53
+
+Name:      openwrt.org
+Address 1: 64.226.122.113
+ANSWER
+EOF
+chmod 755 "$tmp/bin/nslookup"
+(
+	PATH="$tmp/bin:/usr/bin:/bin"
+	export PATH
+	defaultv() { printf '%s\n' "$3"; }
+	routing_paused() { return 1; }
+	. "$root/ikev2-manager-runtime/lib/package-manager.sh"
+	. "$tmp/dns-query-ok.sh"
+	dns_query_ok
+	if TEST_DNS_FAIL=1 dns_query_ok 2>/dev/null; then
+		printf '%s\n' 'dns_query_ok accepted an NXDOMAIN answer' >&2
+		exit 1
+	fi
+)
+
 printf '%s\n' 'WAN DNS fallback transaction tests OK'

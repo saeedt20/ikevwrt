@@ -297,13 +297,16 @@ IKEV2_DOMAIN_FILE="$tmp/domains.txt" \
 IKEV2_DOMAIN_CONFIG="$tmp/iran-router.json" \
 IKEV2_DOMAIN_RULESET="$tmp/iran-vpn-rules.json" \
 IKEV2_IRAN_RULESET="$tmp/iran-rules.json" \
+IKEV2_IRAN_DNS_RULESET="$tmp/iran-dns-rules.json" \
 IKEV2_IRAN_DIR="$tmp/iran" \
 IKEV2_DOMAIN_WORK_DIR="$tmp/work" \
 IKEV2_TUNNEL_DNS_STATE="$tmp/tunnel-dns.state" \
  sh "$root/ikev2-manager-runtime/ikev2-domain-router.sh" render
 jq -e '.rules[0].domain_suffix | length == 57559' "$tmp/iran-rules.json" >/dev/null
 jq -e '.rules[0].ip_cidr | length == 2739' "$tmp/iran-rules.json" >/dev/null
-jq -e '[.dns.rules[] | select(.rule_set == ["iran-direct"])][0].server == "upstream"' "$tmp/iran-router.json" >/dev/null
+jq -e '(.rules[0].domain_suffix | length == 57559) and (.rules[0].ip_cidr == null)' "$tmp/iran-dns-rules.json" >/dev/null
+jq -e '[.dns.rules[] | select(.rule_set == ["iran-direct-dns"])][0].server == "upstream"' "$tmp/iran-router.json" >/dev/null
+jq -e '[.route.rules[] | select(.rule_set == ["iran-direct"])][0].outbound == "direct-out"' "$tmp/iran-router.json" >/dev/null
 [ -z "${IKEV2_TEST_SING_BOX:-}" ] || "$IKEV2_TEST_SING_BOX" check -c "$tmp/iran-router.json"
 mv "$tmp/bin/uci.without-iran" "$tmp/bin/uci"
 
@@ -593,5 +596,169 @@ ensure_line="$(grep -n 'ikev2-domain-router ensure' "$health" | head -n1 | cut -
 # Resume restarts sing-box; its listener binds before it can answer. A single
 # probe there reported failure for a resolver that came up moments later.
 sed -n '/^resume_routing()/,/^}/p' "$router" | grep -Fq 'while ! validate_dns_server'
+
+# FakeIP with tunnel_resolve=1 must route VPN peer hostnames (not IP literals)
+# to "upstream" before FakeIP rules so strongSwan never deadlocks at boot.
+mkdir -p "$tmp/peer-bin" "$tmp/peer-uci"
+cp "$root/scripts/uci-stub.sh" "$tmp/peer-bin/uci"
+chmod 755 "$tmp/peer-bin/uci"
+cat >"$tmp/peer-bin/sing-box" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = check ] && [ "${2:-}" = -c ] && [ -s "${3:-}" ]
+EOF
+cat >"$tmp/peer-bin/ubus" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'call network.interface.wan status') printf '{"dns-server":["192.168.1.1"]}\n' ;;
+	*) printf '{"l3_device":"br-lan"}\n' ;;
+esac
+EOF
+chmod 755 "$tmp/peer-bin/sing-box" "$tmp/peer-bin/ubus"
+cat >"$tmp/peer-uci/ikev2-manager" <<'EOF'
+domains=domains
+domains.engine=fakeip
+domains.fakeip_ttl=60
+domains.cache_path=/tmp/fakeip-cache.db
+domains.cache_capacity=8192
+domains.iran_direct=0
+domains.dns_saved=0
+globals=globals
+globals.wan_interface=wan
+globals.source_include_vpn=0
+client=client
+client.enabled=1
+client.remote_address=iad-481-ike.whiskergalaxy.com
+client.backup_servers=fra-212-ike.whiskergalaxy.com 203.0.113.10
+client.tunnel_dns_provider=cloudflare
+dns=dns
+dns.managed=0
+dns.tunnel_resolve=1
+EOF
+cat >"$tmp/peer-uci/dhcp" <<'EOF'
+@dnsmasq[0]=dnsmasq
+@dnsmasq[0].noresolv=1
+@dnsmasq[0].server=1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /whiskergalaxy.com/192.168.1.1
+EOF
+cat >"$tmp/peer-uci/pbr" <<'EOF'
+ikev2pbr_domains=policy
+ikev2pbr_domains.src_addr=192.168.1.0/24
+EOF
+PATH="$tmp/peer-bin:$PATH" UCI_STUB_DIR="$tmp/peer-uci" \
+IKEV2_RUNTIME_LIB_DIR="$root/ikev2-manager-runtime/lib" \
+IKEV2_DOMAIN_FILE="$tmp/domains.txt" \
+IKEV2_DOMAIN_CONFIG="$tmp/peer-router.json" \
+IKEV2_DOMAIN_RULESET="$tmp/peer-rules.json" \
+IKEV2_DOMAIN_WORK_DIR="$tmp/work" \
+IKEV2_RESOLV_AUTO="$tmp/no-resolv.auto" \
+IKEV2_TUNNEL_DNS_STATE="$tmp/peer-tdns.state" \
+	sh "$router" render
+jq -e '
+	.dns.final == "ikev2-upstream" and
+	.dns.rules[0] == {"domain":["fra-212-ike.whiskergalaxy.com","iad-481-ike.whiskergalaxy.com"],"action":"route","server":"upstream"} and
+	(.dns.servers[] | select(.tag == "upstream") | .server == "192.168.1.1" and .server_port == 53)
+' "$tmp/peer-router.json" >/dev/null
+
+# upstream_dns() must also handle manual @ipsec-out + /whiskergalaxy.com/192.168.1.1
+# without ubus (falling back to the domain-scoped WAN gateway IP).
+cat >"$tmp/peer-bin/ubus" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+PATH="$tmp/peer-bin:$PATH" UCI_STUB_DIR="$tmp/peer-uci" \
+IKEV2_RUNTIME_LIB_DIR="$root/ikev2-manager-runtime/lib" \
+IKEV2_RESOLV_AUTO="$tmp/no-resolv.auto" \
+	sh -c '
+		config=ikev2-manager
+		dns_address=127.0.0.42
+		dns_port=53
+		resolv_auto_file="$IKEV2_RESOLV_AUTO"
+		eval "$(sed -n "/^getv() {/,/^}/p; /^defaultv() {/,/^}/p; /^valid_unicast_ipv4() {/,/^}/p; /^wan_bootstrap_dns_servers() {/,/^}/p; /^upstream_dns() {/,/^}/p" "'"$router"'")"
+		out="$(upstream_dns)"
+		[ "$out" = "192.168.1.1 53" ] || { printf "unexpected upstream_dns: %s\n" "$out" >&2; exit 1; }
+	'
+
+# Standard (nftset) mode native tunnel DNS lifecycle:
+# migrate from manual @ipsec-out config, verify idempotent sync, switch provider,
+# and restore cleanly on tunnel-resolve 0.
+mkdir -p "$tmp/std-bin" "$tmp/std-uci"
+cp "$root/scripts/uci-stub.sh" "$tmp/std-bin/uci"
+cat >"$tmp/std-bin/ubus" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'call network.interface.wan status') printf '{"dns-server":["192.168.1.1"]}\n' ;;
+	*) exit 1 ;;
+esac
+EOF
+cat >"$tmp/std-bin/ip" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'-4 route show table pbr_ikev2out')
+		[ "${TEST_TUNNEL_UP:-1}" = 1 ] && printf 'default dev ipsec-out\n'
+		;;
+	*) exit 0 ;;
+esac
+EOF
+cat >"$tmp/std-bin/nslookup" <<'EOF'
+#!/bin/sh
+printf 'Name: %s\nAddress 1: 198.51.100.10\n' "$1"
+EOF
+cat >"$tmp/std-bin/dnsmasq-init" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >>"$TEST_DNSMASQ_LOG"
+exit 0
+EOF
+chmod 755 "$tmp/std-bin"/*
+python3 - "$router" "$tmp/router-std.sh" "$tmp/std-bin/dnsmasq-init" <<'PYCODE'
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+Path(sys.argv[2]).write_text(src.replace('/etc/init.d/dnsmasq', sys.argv[3]))
+PYCODE
+cat >"$tmp/std-uci/ikev2-manager" <<'EOF'
+domains=domains
+domains.engine=nftset
+domains.iran_direct=1
+domains.paused=0
+globals=globals
+globals.wan_interface=wan
+client=client
+client.enabled=1
+client.remote_address=iad-481-ike.whiskergalaxy.com
+client.tunnel_dns_provider=cloudflare
+dns=dns
+dns.managed=0
+dns.tunnel_resolve=0
+EOF
+cat >"$tmp/std-uci/dhcp" <<'EOF'
+@dnsmasq[0]=dnsmasq
+@dnsmasq[0].noresolv=1
+@dnsmasq[0].server=1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /whiskergalaxy.com/192.168.1.1
+EOF
+: >"$tmp/std-dnsmasq.log"
+std_run() {
+	PATH="$tmp/std-bin:$PATH" UCI_STUB_DIR="$tmp/std-uci" \
+	TEST_DNSMASQ_LOG="$tmp/std-dnsmasq.log" TEST_TUNNEL_UP=1 \
+	IKEV2_RUNTIME_LIB_DIR="$root/ikev2-manager-runtime/lib" \
+	IKEV2_DOMAIN_LOCK="$tmp/std-domain.lock" \
+	IKEV2_DOMAIN_LOG="$tmp/std-domain.log" \
+		sh "$tmp/router-std.sh" "$@"
+}
+std_run tunnel-resolve 1
+grep -Fxq '@dnsmasq[0].noresolv=1' "$tmp/std-uci/dhcp"
+grep -Fxq '@dnsmasq[0].server=1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /iad-481-ike.whiskergalaxy.com/192.168.1.1 /ir/192.168.1.1' "$tmp/std-uci/dhcp"
+grep -Fxq 'dns.tunnel_prev_noresolv=0' "$tmp/std-uci/ikev2-manager"
+restarts_after_enable="$(grep -cx restart "$tmp/std-dnsmasq.log")"
+[ "$restarts_after_enable" -eq 1 ]
+std_run sync-tunnel-dns
+[ "$(grep -cx restart "$tmp/std-dnsmasq.log")" -eq 1 ]
+UCI_STUB_DIR="$tmp/std-uci" "$tmp/std-bin/uci" set ikev2-manager.client.tunnel_dns_provider=quad9
+std_run sync-tunnel-dns probe
+grep -Fxq '@dnsmasq[0].server=9.9.9.9@ipsec-out 149.112.112.112@ipsec-out /iad-481-ike.whiskergalaxy.com/192.168.1.1 /ir/192.168.1.1' "$tmp/std-uci/dhcp"
+std_run tunnel-resolve 0
+grep -Fxq '@dnsmasq[0].noresolv=0' "$tmp/std-uci/dhcp"
+if grep -q '@ipsec-out' "$tmp/std-uci/dhcp"; then
+	printf '%s\n' 'tunnel-resolve 0 left @ipsec-out in dhcp config' >&2
+	exit 1
+fi
 
 printf '%s\n' 'DNS and reliable-mode regression checks OK'

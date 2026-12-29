@@ -162,9 +162,13 @@ sync_pbr() {
 }
 apply() {
 	"${IKEV2_IRAN_PBR_INIT:-/etc/init.d/pbr}" restart >/dev/null 2>&1 || return 1
-	if [ "${IKEV2_IRAN_SKIP_DOMAIN_REFRESH:-0}" != 1 ] &&
-	   [ "$(uci -q get ikev2-manager.domains.engine 2>/dev/null || true)" = fakeip ]; then
-		"${IKEV2_IRAN_DOMAIN_HELPER:-/usr/libexec/ikev2-domain-router}" refresh >/dev/null 2>&1 || return 1
+	if [ "${IKEV2_IRAN_SKIP_DOMAIN_REFRESH:-0}" != 1 ]; then
+		if [ "$(uci -q get ikev2-manager.domains.engine 2>/dev/null || true)" = fakeip ]; then
+			"${IKEV2_IRAN_DOMAIN_HELPER:-/usr/libexec/ikev2-domain-router}" refresh >/dev/null 2>&1 || return 1
+		elif [ "$(uci -q get ikev2-manager.dns.tunnel_resolve 2>/dev/null || echo 0)" = 1 ] &&
+		     [ -x "${IKEV2_IRAN_DOMAIN_HELPER:-/usr/libexec/ikev2-domain-router}" ]; then
+			"${IKEV2_IRAN_DOMAIN_HELPER:-/usr/libexec/ikev2-domain-router}" sync-tunnel-dns >/dev/null 2>&1 || return 1
+		fi
 	fi
 	return 0
 }

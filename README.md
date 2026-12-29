@@ -19,7 +19,7 @@
   <a href="https://github.com/saeedt20/ikevwrt/releases/latest">Releases</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/OPENWRT25.md#signed-release-apks">Install &amp; keys</a> ·
-  <a href="docs/RELEASE-1.14.2.md">Release notes</a> ·
+  <a href="docs/RELEASE-1.14.3.md">Release notes</a> ·
   <a href="https://github.com/saeedt20/ikevwrt/issues">Issues</a>
 </p>
 

@@ -1723,7 +1723,7 @@ return view.extend({
 		// router resolver below. Saying so there keeps the next reader from
 		// tuning a group that is not in the path.
 		var routerDnsBypassNote = E('p', { 'class': 'ikev2-panel-note' }, [
-			_('Client queries currently resolve through the tunnel and do not use this resolver. It still resolves names for the router\'s own direct connections, and destination segments keep working independently.')
+			_('Client queries currently resolve through the tunnel and do not use this resolver. VPN server bootstrap names and Iran-direct names still resolve over WAN, and destination segments keep working independently.')
 		]);
 		routerDnsBypassNote.style.display = dnsValue.tunnel_resolve === '1' ? '' : 'none';
 		var dnsResult = common.inlineResult();

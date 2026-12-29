@@ -694,8 +694,53 @@ global.FileReader = class {
 		this.onload();
 	}
 };
+// Failed get RPC must keep Apply and managed toggle disabled even after doctor-ui returns ready.
+const failedGetFs = {
+	exec: function(helper, args) {
+		if (args[0] === 'doctor-ui')
+			return Promise.resolve({ stdout: doctorOut });
+		return Promise.resolve({ stdout: '' });
+	}
+};
+const failedGetView = loadModule('setup.js', common, failedGetFs);
+const failedGetTest = failedGetView.load().then(function(failedData) {
+	const failedPage = failedGetView.render(failedData);
+	return new Promise(function(resolve) { setTimeout(resolve, 20); }).then(function() {
+		const applyBtn = findNodesByClass(failedPage, 'cbi-button-apply', [])[0];
+		const switches = walk(failedPage, []).filter(n => n.tagName === 'INPUT' && n.attrs.type === 'checkbox');
+		if (!applyBtn || !applyBtn.disabled)
+			fail('setup.js unlocked Apply when initial get RPC failed');
+		if (!switches.length || !switches[0].disabled)
+			fail('setup.js unlocked Managed mode toggle when initial get RPC failed');
+	});
+});
+
+// Unchecking managed mode on a configured router must prompt confirm; cancel restores checkbox.
+let setAsyncCalls = 0;
+let confirmCalls = 0;
+const prevConfirm = windowStub.confirm;
+const confirmFs = {
+	exec: function(helper, args) {
+		if (args[0] === 'set-async') setAsyncCalls++;
+		return Promise.resolve({ stdout: '' });
+	}
+};
+const confirmView = loadModule('setup.js', common, confirmFs);
+const confirmPage = confirmView.render([
+	{ stdout: setupValue }, { stdout: doctorOut }, { stdout: '' },
+	{ stdout: '' }, { stdout: '' }, { stdout: '' }
+]);
+const confirmSwitches = walk(confirmPage, []).filter(n => n.tagName === 'INPUT' && n.attrs.type === 'checkbox');
+const confirmApplyBtn = findNodesByClass(confirmPage, 'cbi-button-apply', [])[0];
+windowStub.confirm = function() { confirmCalls++; return false; };
+confirmSwitches[0].checked = false;
+confirmApplyBtn.listeners.click();
+windowStub.confirm = prevConfirm;
+if (confirmCalls !== 1 || setAsyncCalls !== 0 || !confirmSwitches[0].checked)
+	fail('canceling managed-mode disable did not abort set-async and restore the toggle');
+
 const expectedKinds = [ 'cert', 'key', 'ca' ];
-Promise.all([ setupLoadTest, preservationTest, serverSaveTest, tdnsApplyTest ].concat(pickers.map(function(picker, index) {
+Promise.all([ setupLoadTest, failedGetTest, preservationTest, serverSaveTest, tdnsApplyTest ].concat(pickers.map(function(picker, index) {
 	const field = picker.children[0];
 	const button = picker.children[1];
 	const chooser = picker.children[2];

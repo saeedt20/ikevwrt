@@ -1,13 +1,13 @@
 # IkevWrt Engineering Handoff
 
-Status snapshot as of `2026-12-25` for continuing work on `saeedt20/ikevwrt`.
+Status snapshot as of `2026-12-28` for continuing work on `saeedt20/ikevwrt`.
 
 ## Repository and release state
 
 - **Default branch:** `main`.
 - **Current package identity (`release.env` and `Makefile`):**
   - `PKG_NAME=luci-app-ikev2-manager`
-  - `PKG_VERSION=1.14.2`
+  - `PKG_VERSION=1.14.3`
   - `PKG_RELEASE=` (empty)
   - `PKG_ARCH=all` (IPK); target-specific OpenWrt APK reports `aarch64_cortex-a53`
 - **Target hardware profile (`apk-feed.env`):**
@@ -19,6 +19,11 @@ Status snapshot as of `2026-12-25` for continuing work on `saeedt20/ikevwrt`.
   - SDK SHA-256: `42c9befba9da5d98c56a73bdeafca58e4c988bea7771ea6c048c7a23797f4bfb`
   - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`)
   - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` synced on `2026-12-25` (never readable outside Actions)
+- **Completed in 1.14.3:**
+  - Native Standard-mode (`nftset`) Tunnel DNS in `ikev2-domain-router.sh` using `@ipsec-out` upstreams with dynamic WAN bootstrap rules for VPN peer hostnames and `/ir/`, migration from manual `@ipsec-out` configs, and idempotent `sync-tunnel-dns` / `restore-tunnel-dns` hooks across system, client, Iran-direct, PBR, hotplug, and health flows.
+  - Reliable (`fakeip`) mode boot-deadlock fix (top-priority `peer_dns_rule` routing VPN peer hostnames to `upstream`), migration-safe `upstream_dns()`, and split `iran-direct-dns` domain-only ruleset for `sing-box` `1.14+` compatibility.
+  - Fixed BusyBox `Address 1:` parsing and added bounded timeout in `dns_query_ok()`, plus tunnel-down peer-hostname checks in `dns_query_ok()`, `validate_dns_server()`, and `restart-pbr.sh`.
+  - Added `configLoaded` guard, `get` retry alongside deferred `doctor-ui`, and managed-mode disable confirmation in `setup.js`, plus accurate `routerDnsBypassNote` copy in `client.js` and `optimize-package-assets.py` in CI `py_compile`.
 - **Completed in 1.14.2:**
   - Native OpenWrt `25.12.7` / `pbr 1.2.4+` oneshot service compatibility via shared `pbr_is_running()` in `ikev2-manager-runtime/lib/routing.sh`, wired across all 11 call sites in `ikev2-manager-system.sh`, `restart-pbr.sh`, and `ikev2-manager.sh`, with full regression coverage.
   - Updated SDK profile to OpenWrt `25.12.7` (`mediatek/mt7622`, `aarch64_cortex-a53`) after reboot-verified AX6S validation on `25.12.7`.
@@ -69,8 +74,8 @@ Status snapshot as of `2026-12-25` for continuing work on `saeedt20/ikevwrt`.
 Keep these synchronized across `menu.json`, `Makefile`, `scripts/stage-package.sh`, `docs/MAP.md`, and every `'require ...'` line (enforced by `scripts/check-luci-ui-contract.sh`):
 
 - Shared module: `shared-v26.js` (`STYLE_ID = 'ikev2-manager-styles-v13'`)
-- Overview: `setup-v17.js`
-- Outbound tunnel: `client-v18.js`
+- Overview: `setup-v18.js`
+- Outbound tunnel: `client-v19.js`
 - Policy Routing: `editor-v19.js`
 - Status widget: `06_ikev2-manager-v4.js`
 - `Makefile` `postinst` and `scripts/stage-package.sh` clean up superseded `v23–v25`, `v15–v18`, and `v1–v3` assets.

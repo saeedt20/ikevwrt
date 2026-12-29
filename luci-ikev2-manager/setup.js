@@ -624,30 +624,40 @@ return view.extend({
 			depsChecks.replaceChildren(dependencyOverview(depRows));
 		}
 
-		function updateSetupState() {
+		var configLoaded = value.configured === '0' || value.configured === '1';
+
+		function updateSetupState(syncFields) {
 			ready = dependenciesReady(doctor);
 			var known = dependenciesKnown(doctor);
+			configLoaded = value.configured === '0' || value.configured === '1';
 			routingPaused = value.routing_paused === '1';
 			domainRuntime = domainRuntimeStatus(value);
-			enabled.checked = value.configured === '1';
+			if (syncFields !== false)
+				enabled.checked = value.configured === '1';
 			// Disabling must always remain available for an already managed router,
 			// even when a runtime check is degraded. Package readiness only gates a
 			// fresh enable; runtime drift is repaired by Apply, not dependency install.
-			enabled.disabled = value.configured !== '1' && !ready;
-			save.disabled = value.configured !== '1' && !ready;
-			managedDescription.textContent = ready ?
-				_('Master switch: lets the app create and own the router routing, firewall and PBR. Network and DNS changes are applied together by the button at the bottom.') :
-				(known ? _('Install the runtime dependencies below first — then this switch becomes available.') :
-					_('Runtime dependencies could not be checked. Reload the page and try again.'));
+			// Never unlock Apply when the initial configuration read failed.
+			enabled.disabled = !configLoaded || (value.configured !== '1' && !ready);
+			save.disabled = !configLoaded || (value.configured !== '1' && !ready);
+			managedDescription.textContent = !configLoaded ?
+				_('Current configuration could not be loaded. Try again once the router is idle.') :
+				(ready ?
+					_('Master switch: lets the app create and own the router routing, firewall and PBR. Network and DNS changes are applied together by the button at the bottom.') :
+					(known ? _('Install the runtime dependencies below first — then this switch becomes available.') :
+						_('Runtime dependencies could not be checked. Reload the page and try again.')));
 			var toggleSub = managedToggle.querySelector('.ikev2-toggle-sub');
 			if (toggleSub)
-				toggleSub.textContent = ready ?
-					_('Creates and owns routing, firewall and PBR on the router.') :
-				(known ? _('Available after runtime dependencies are installed.') :
-					_('Available after the runtime check succeeds.'));
+				toggleSub.textContent = !configLoaded ?
+					_('Unavailable until current router settings load.') :
+					(ready ?
+						_('Creates and owns routing, firewall and PBR on the router.') :
+						(known ? _('Available after runtime dependencies are installed.') :
+							_('Available after the runtime check succeeds.')));
 			common.setPill(headerPill,
-				value.configured === '1' ? _('Configured') : _('Not configured'),
-				value.configured === '1' ? 'good' : 'warn');
+				!configLoaded ? _('Unavailable') :
+					(value.configured === '1' ? _('Configured') : _('Not configured')),
+				!configLoaded ? 'warn' : (value.configured === '1' ? 'good' : 'warn'));
 			common.setPill(pausePill,
 				routingPaused ? _('Paused') : _('Routing active'),
 				routingPaused ? 'warn' : 'good');
@@ -697,6 +707,13 @@ return view.extend({
 		var protectedNode = protectedField.node;
 
 		save.addEventListener('click', function() {
+			if (!configLoaded)
+				return;
+			if (value.configured === '1' && !enabled.checked &&
+			    !window.confirm(_('Disable managed mode? This removes IKEv2 routing, firewall, PBR rules and boot services. Use "Pause tunnel routing" instead to bypass the tunnel temporarily.'))) {
+				enabled.checked = true;
+				return;
+			}
 			var selectedWan = wanField.value();
 			var protectedVal = protectedField.value().split(/\s+/).filter(function(name) {
 				return name && name !== selectedWan;
@@ -851,12 +868,27 @@ return view.extend({
 		updateSetupState();
 		if (data[1].pending) {
 			depsResult.busy(_('Checking runtime dependencies...'));
-			L.resolveDefault(fs.exec(helper, [ 'doctor-ui' ]), {
-				stdout: 'diagnostic_status=unavailable\ndependencies_ok=unknown\n'
-			}).then(function(response) {
-				doctor = common.parseKeyValues(response.stdout || '');
+			var retryGet = configLoaded ? Promise.resolve(null) :
+				L.resolveDefault(fs.exec(helper, [ 'get' ]), { stdout: '' });
+			Promise.all([
+				L.resolveDefault(fs.exec(helper, [ 'doctor-ui' ]), {
+					stdout: 'diagnostic_status=unavailable\ndependencies_ok=unknown\n'
+				}),
+				retryGet
+			]).then(function(responses) {
+				doctor = common.parseKeyValues(responses[0].stdout || '');
+				var reloaded = false;
+				if (responses[1]) {
+					var nextValue = common.parseKeyValues(responses[1].stdout || '');
+					if (nextValue.configured === '0' || nextValue.configured === '1') {
+						value = nextValue;
+						dnsEnforce.checked = value.dns_enforce === '1';
+						blockDot.checked = value.block_dot === '1';
+						reloaded = true;
+					}
+				}
 				depsResult.clear();
-				updateSetupState();
+				updateSetupState(reloaded);
 			});
 		}
 

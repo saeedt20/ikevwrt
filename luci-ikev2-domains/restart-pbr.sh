@@ -63,11 +63,50 @@ drop_reclassified_connections() {
 	fi
 }
 
+dns_check_domain() {
+	if [ "$(uci -q get ikev2-manager.dns.tunnel_resolve 2>/dev/null || echo 0)" = 1 ] &&
+	   [ "$(uci -q get ikev2-manager.client.enabled 2>/dev/null || echo 0)" = 1 ] &&
+	   [ "$(uci -q get ikev2-manager.domains.paused 2>/dev/null || echo 0)" != 1 ] &&
+	   ! ip -4 route show table pbr_ikev2out 2>/dev/null | grep -Eq '^default dev ipsec-out( |$)'; then
+		printf '%s %s\n' \
+			"$(uci -q get ikev2-manager.client.remote_address 2>/dev/null || true)" \
+			"$(uci -q get ikev2-manager.client.backup_servers 2>/dev/null || true)" | awk '
+			{
+				gsub(/,/, " ")
+				for (i = 1; i <= NF; i++) {
+					h = tolower($i)
+					sub(/^\.+/, "", h); sub(/\.+$/, "", h)
+					if (h != "" && index(h, ":") == 0 && h !~ /^[0-9.]+$/ &&
+					    h ~ /^[a-z0-9.-]+$/ && index(h, ".") > 0) {
+						print h; exit
+					}
+				}
+			}'
+		return 0
+	fi
+	printf '%s\n' openwrt.org
+}
+
+dns_runtime_ok() {
+	local wait_secs="${1:-0}" probe
+	probe="$(dns_check_domain)"
+	if [ -z "$probe" ]; then
+		/etc/init.d/dnsmasq running >/dev/null 2>&1 && return 0
+		netstat -lnu 2>/dev/null | grep -Fq ':53 ' && return 0
+		return 1
+	fi
+	if [ "$wait_secs" -gt 0 ]; then
+		wait_for_router_dns 127.0.0.1 "$wait_secs" "$probe"
+	else
+		router_dns_ready 127.0.0.1 "$probe"
+	fi
+}
+
 check_runtime() {
 	[ "$(uci -q get ikev2-manager.globals.configured 2>/dev/null || echo 0)" = 1 ] ||
 		return 1
 	pbr_is_running "$pbr_init" || return 1
-	router_dns_ready 127.0.0.1 openwrt.org || return 1
+	dns_runtime_ok 0 || return 1
 	"$system_helper" failclosed-check >/dev/null 2>&1 || return 1
 	forward_chain_ok || return 1
 	if [ "$(uci -q get ikev2-manager.domains.engine 2>/dev/null || true)" = fakeip ]; then
@@ -175,7 +214,7 @@ perform_restart() {
 		logger -t ikev2-pbr-action "end owner=manager action=reload pid=$$" 2>/dev/null || true
 	fi
 	pbr_is_running "$pbr_init" || return 1
-	wait_for_router_dns 127.0.0.1 20 openwrt.org || return 1
+	dns_runtime_ok 20 || return 1
 	"$system_helper" failclosed-check || return 1
 	ensure_forward_chain || return 1
 	"$xfrm_init" start || return 1

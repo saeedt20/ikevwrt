@@ -225,7 +225,13 @@ consume_client_input() {
 	pid_lock_release "$config_lock_dir"
 	trap - INT TERM HUP
 
-	[ "$mode" = set ] || return 0
+	if [ "$mode" != set ]; then
+		if [ -z "$root" ] && [ "$(getv_default dns tunnel_resolve 0)" = 1 ] &&
+		   [ -x "$domain_router_helper" ]; then
+			"$domain_router_helper" sync-tunnel-dns >/dev/null 2>&1 || :
+		fi
+		return 0
+	fi
 	if [ "$(getv globals configured)" = 1 ]; then
 		if [ "$enabled" = 1 ]; then
 			start_action client-connect
@@ -1459,6 +1465,25 @@ tunnel_dns_apply() {
 			return 2
 		fi
 		return 0
+	elif [ "$(getv_default domains engine nftset)" != fakeip ] &&
+	     [ "$(getv_default dns tunnel_resolve 0)" = 1 ] &&
+	     [ "$(getv_default client enabled 0)" = 1 ] &&
+	     { [ -z "$root" ] || [ "${IKEV2_TEST_TUNNEL_DNS_CHECK:-0}" = 1 ]; }; then
+		if ! "$domain_router_helper" sync-tunnel-dns probe; then
+			if pid_lock_acquire "$config_lock_dir"; then
+				uci set "$uci_config.client.tunnel_dns_provider=$old_provider" || :
+				uci set "$uci_config.client.tunnel_dns_upstream=$old_upstream" || :
+				uci set "$uci_config.client.tunnel_dns_bootstrap=$old_bootstrap" || :
+				uci commit "$uci_config" || :
+				pid_lock_release "$config_lock_dir"
+			fi
+			"$domain_router_helper" sync-tunnel-dns >/dev/null 2>&1 || :
+			return 2
+		fi
+		if { [ -z "$root" ] && has_outbound_sa; } || [ "${IKEV2_TEST_TUNNEL_DNS_CHECK:-0}" = 1 ]; then
+			return 0
+		fi
+		return 3
 	fi
 	return 3
 }
@@ -1506,6 +1531,9 @@ auto_recover_action() {
 		logger -t ikev2-health \
 			"auto-recover: rotating server from ${old_remote:-unset} to $next_server" 2>/dev/null || :
 		if [ -z "$root" ]; then
+			if [ "$(getv_default dns tunnel_resolve 0)" = 1 ] && [ -x "$domain_router_helper" ]; then
+				"$domain_router_helper" sync-tunnel-dns >/dev/null 2>&1 || :
+			fi
 			swanctl_quiet --load-conns >/dev/null || return 1
 			connect_action
 		fi
@@ -1886,6 +1914,10 @@ run_action() {
 		client-connect)
 			action_status "$id" running 'Loading settings and reconnecting the outbound tunnel...'
 			rm -f "$connect_failure_file"
+			if [ -z "$root" ] && [ "$(getv_default dns tunnel_resolve 0)" = 1 ] &&
+			   [ -x "$domain_router_helper" ]; then
+				"$domain_router_helper" sync-tunnel-dns >/dev/null 2>&1 || :
+			fi
 			if swanctl_quiet --load-conns >/dev/null &&
 			   swanctl_quiet --load-creds >/dev/null &&
 			   connect_action; then
@@ -1903,6 +1935,10 @@ run_action() {
 		client-disable)
 			action_status "$id" running 'Stopping the outbound tunnel...'
 			if disable_client_action; then
+				if [ -z "$root" ] && [ "$(getv_default dns tunnel_resolve 0)" = 1 ] &&
+				   [ -x "$domain_router_helper" ]; then
+					"$domain_router_helper" sync-tunnel-dns >/dev/null 2>&1 || :
+				fi
 				action_status "$id" ok 'Settings saved and tunnel disabled.'
 			else
 				action_status "$id" error 'Settings were saved, but the tunnel could not be stopped cleanly.'

@@ -2100,12 +2100,34 @@ abort_dns_transaction() {
 }
 
 dns_query_ok() {
-	local tries=0 test_file="/tmp/ikev2-manager-dns-test.$$"
+	local tries=0 test_file="/tmp/ikev2-manager-dns-test.$$" probe_domain='openwrt.org'
+	if [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	   [ "$(defaultv client enabled 0)" = 1 ] &&
+	   ! routing_paused &&
+	   ! ip -4 route show table pbr_ikev2out 2>/dev/null | grep -Eq '^default dev ipsec-out( |$)'; then
+		probe_domain="$(printf '%s %s\n' "$(getv client remote_address)" "$(getv client backup_servers)" | awk '
+			{
+				gsub(/,/, " ")
+				for (i = 1; i <= NF; i++) {
+					h = tolower($i)
+					sub(/^\.+/, "", h); sub(/\.+$/, "", h)
+					if (h != "" && index(h, ":") == 0 && h !~ /^[0-9.]+$/ &&
+					    h ~ /^[a-z0-9.-]+$/ && index(h, ".") > 0) {
+						print h; exit
+					}
+				}
+			}')"
+		if [ -z "$probe_domain" ]; then
+			netstat -lnu 2>/dev/null | grep -Fq ':53 ' && return 0
+			/etc/init.d/dnsmasq running >/dev/null 2>&1
+			return $?
+		fi
+	fi
 	while [ "$tries" -lt 8 ]; do
-		if nslookup openwrt.org 127.0.0.1 >"$test_file" 2>&1 &&
+		if pkg_run_bounded 3 nslookup "$probe_domain" 127.0.0.1 >"$test_file" 2>&1 &&
 			awk '
 				/^Name:/ { answer = 1; next }
-				answer && /^Address:/ { found = 1 }
+				answer && /^Address[^:]*:/ { found = 1 }
 				END { exit found ? 0 : 1 }
 				' "$test_file"; then
 			rm -f "$test_file"
@@ -2517,6 +2539,13 @@ dns_apply() {
 		uci set "$config.dns.managed=0"
 		uci set "$config.dns.saved=0"
 		uci commit "$config"
+		if [ "$fakeip_active" != 1 ] &&
+		   [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+		   [ "$(defaultv client enabled 0)" = 1 ] &&
+		   ! routing_paused &&
+		   [ -x /usr/libexec/ikev2-domain-router ]; then
+			/usr/libexec/ikev2-domain-router sync-tunnel-dns >/dev/null 2>&1 || true
+		fi
 		dns_query_ok || die 'Restored DNS configuration is not resolving'
 		if [ "${dns_rollback_active:-0}" = 1 ]; then
 			dns_rollback_active=0
@@ -2618,11 +2647,19 @@ dns_apply() {
 	uci set dnsproxy.cache.size='65535'
 	uci commit dnsproxy
 
+	tunnel_dns_standard=0
+	if [ "$fakeip_active" != 1 ] &&
+	   [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	   [ "$(defaultv client enabled 0)" = 1 ] &&
+	   ! routing_paused &&
+	   [ -x /usr/libexec/ikev2-domain-router ]; then
+		tunnel_dns_standard=1
+	fi
 	if [ "$fakeip_active" = 1 ]; then
 		uci set "$config.domains.prev_noresolv=1"
 		uci -q delete "$config.domains.prev_server" || true
 		uci add_list "$config.domains.prev_server=127.0.0.1#5453"
-	else
+	elif [ "$tunnel_dns_standard" != 1 ]; then
 		uci set dhcp.@dnsmasq[0].noresolv='1'
 		dnsmasq_upstream="$(dnsmasq_combined_servers '127.0.0.1#5453')"
 		set_uci_list dhcp '@dnsmasq[0]' server "$dnsmasq_upstream"
@@ -2648,7 +2685,9 @@ dns_apply() {
 	   ! /etc/init.d/dnsproxy restart >/dev/null 2>&1 ||
 		{ [ "$fakeip_active" = 1 ] &&
 			! /usr/libexec/ikev2-domain-router refresh; } ||
-		{ [ "$fakeip_active" != 1 ] &&
+		{ [ "$tunnel_dns_standard" = 1 ] &&
+			! /usr/libexec/ikev2-domain-router sync-tunnel-dns; } ||
+		{ [ "$fakeip_active" != 1 ] && [ "$tunnel_dns_standard" != 1 ] &&
 			! /etc/init.d/dnsmasq restart >/dev/null 2>&1; } ||
 		! dns_query_ok || ! dns_segments_check; then
 		if rollback_dns_transaction; then
@@ -2917,6 +2956,12 @@ pause_routing_impl() {
 			undo_routing_pause
 			die 'Unable to pause FakeIP routing; the previous state was restored'
 		fi
+	elif [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	     [ -x /usr/libexec/ikev2-domain-router ]; then
+		if ! /usr/libexec/ikev2-domain-router restore-tunnel-dns; then
+			undo_routing_pause
+			die 'Unable to pause tunnel DNS; the previous state was restored'
+		fi
 	fi
 	[ ! -x "$device_runtime_helper" ] || "$device_runtime_helper" stop >/dev/null 2>&1 || true
 	if ! pbr_reload_awaiting 0; then
@@ -2943,6 +2988,9 @@ undo_routing_pause() {
 	if [ "$(defaultv domains engine nftset)" = fakeip ] &&
 	   [ -x /usr/libexec/ikev2-domain-router ]; then
 		/usr/libexec/ikev2-domain-router resume >/dev/null 2>&1 || true
+	elif [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	     [ -x /usr/libexec/ikev2-domain-router ]; then
+		/usr/libexec/ikev2-domain-router sync-tunnel-dns >/dev/null 2>&1 || true
 	fi
 	[ ! -x "$device_runtime_helper" ] || "$device_runtime_helper" sync >/dev/null 2>&1 || true
 	/etc/init.d/pbr reload >/dev/null 2>&1 || true
@@ -2962,6 +3010,10 @@ resume_routing_impl() {
 	   [ -x /usr/libexec/ikev2-domain-router ]; then
 		/usr/libexec/ikev2-domain-router resume ||
 			die 'Unable to resume FakeIP routing'
+	elif [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+	     [ -x /usr/libexec/ikev2-domain-router ]; then
+		/usr/libexec/ikev2-domain-router sync-tunnel-dns ||
+			die 'Unable to resume tunnel DNS'
 	fi
 	[ ! -x "$device_runtime_helper" ] || "$device_runtime_helper" sync >/dev/null 2>&1 || true
 	pbr_reload_awaiting 1 || die 'Routing resumed but PBR did not settle'
@@ -2983,6 +3035,7 @@ remove_managed() {
 	fi
 	if [ -x /usr/libexec/ikev2-domain-router ]; then
 		/usr/libexec/ikev2-domain-router deactivate >/dev/null 2>&1 || return 1
+		/usr/libexec/ikev2-domain-router restore-tunnel-dns >/dev/null 2>&1 || return 1
 	fi
 	if [ -x /etc/init.d/ikev2-dns-segments ]; then
 		/etc/init.d/ikev2-dns-segments stop >/dev/null 2>&1 || return 1
@@ -3742,7 +3795,14 @@ case "${1:-}" in
 		;;
 	_dns-wan-refresh)
 		[ "$#" -eq 1 ] || die 'Expected no arguments'
-		dns_wan_fallback_refresh
+		rc=0
+		dns_wan_fallback_refresh || rc=$?
+		if [ "$(defaultv domains engine nftset)" != fakeip ] &&
+		   [ "$(defaultv dns tunnel_resolve 0)" = 1 ] &&
+		   [ -x /usr/libexec/ikev2-domain-router ]; then
+			/usr/libexec/ikev2-domain-router sync-tunnel-dns >/dev/null 2>&1 || true
+		fi
+		exit "$rc"
 		;;
 	_dnsmasq-combined-servers)
 		[ "$#" -eq 2 ] || die 'Expected a base dnsmasq server'
