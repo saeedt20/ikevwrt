@@ -1610,12 +1610,84 @@ probe_servers_action() {
 	trap - EXIT INT TERM HUP
 }
 
+peer_bootstrap_hosts() {
+	local raw host out=''
+	raw="$(normalize_host_list "$(getv client remote_address) $(getv client backup_servers)")"
+	for host in $raw; do
+		if valid_dns_name "$host"; then
+			case " $out " in
+				*" $host "*) ;;
+				*) out="${out:+$out }$host" ;;
+			esac
+		fi
+	done
+	printf '%s\n' "$out"
+}
+
+wan_dns_servers() {
+	local wan_if ips='' ip out='' count=0 resolv_file
+	wan_if="$(getv_default globals wan_interface wan)"
+	if [ -z "$root" ] && command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+		ips="$(ubus call "network.interface.$wan_if" status 2>/dev/null |
+			jsonfilter -e '@["dns-server"][*]' 2>/dev/null || true)"
+	fi
+	if [ -z "$ips" ]; then
+		resolv_file="${IKEV2_WAN_RESOLV:-$root/tmp/resolv.conf.d/resolv.conf.auto}"
+		if [ -r "$resolv_file" ]; then
+			ips="$(awk '$1 == "nameserver" { print $2 }' "$resolv_file" 2>/dev/null || true)"
+		fi
+	fi
+	for ip in $ips; do
+		valid_ipv4 "$ip" || continue
+		case " $out " in
+			*" $ip "*) continue ;;
+		esac
+		out="${out:+$out }$ip"
+		count=$((count + 1))
+		[ "$count" -lt 2 ] || break
+	done
+	printf '%s\n' "$out"
+}
+
+standard_tunnel_dns_servers() {
+	local dm_servers entry out='' boot ip
+	dm_servers="$(uci -q get 'dhcp.@dnsmasq[0].server' 2>/dev/null || true)"
+	for entry in $dm_servers; do
+		case "$entry" in
+			*@ipsec-out) out="${out:+$out }$entry" ;;
+		esac
+	done
+	if [ -z "$out" ]; then
+		for boot in $(getv_default client tunnel_dns_bootstrap '1.1.1.1:53 1.0.0.1:53'); do
+			ip="${boot%%:*}"
+			valid_ipv4 "$ip" || continue
+			out="${out:+$out }${ip}@ipsec-out"
+		done
+	fi
+	printf '%s\n' "$out"
+}
+
+dns_lookup_ipv4_ok() {
+	local domain="$1" server="$2"
+	command -v nslookup >/dev/null 2>&1 || return 1
+	nslookup "$domain" "$server" 2>/dev/null | awk '
+		/^Name:/ { answer=1; next }
+		answer && /^Address[^:]*:/ {
+			for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) found=1
+		}
+		END { exit !found }
+	'
+}
+
 self_test_action() {
 	local sa='down' health exit_ip exit_loc exit_rtt='' probe_failures
 	local tdns_provider tdns_upstream tdns_bootstrap tdns_active tdns_failures tdns_probe='skipped'
 	local failclosed='missing' iran_direct iran_domains=0 iran_cidrs=0
 	local routing_mode routing_paused domain_status='' field value
 	local trace_out='' doh_url doh_auth doh_host doh_port boot_entry boot_ip
+	local domains_engine tunnel_resolve dm_servers peer_hosts first_peer wan_dns
+	local router_dns_tunnel='skipped' peer_bootstrap_dns='na' wan_dns_sync='na'
+	local entry boot_srv='' want_host wan_ip matched_wan
 
 	if [ -z "$root" ] && has_outbound_sa; then
 		sa='up'
@@ -1626,6 +1698,9 @@ self_test_action() {
 	exit_ip="$health_exit_ip"
 	exit_loc="$health_exit_loc"
 
+	domains_engine="$(getv_default domains engine nftset)"
+	tunnel_resolve="$(getv_default dns tunnel_resolve 0)"
+	dm_servers="$(uci -q get 'dhcp.@dnsmasq[0].server' 2>/dev/null || true)"
 	tdns_provider="$(getv_default client tunnel_dns_provider cloudflare)"
 	tdns_upstream="$(getv_default client tunnel_dns_upstream 'https://cloudflare-dns.com/dns-query')"
 	tdns_bootstrap="$(getv_default client tunnel_dns_bootstrap '1.1.1.1:53 1.0.0.1:53')"
@@ -1672,10 +1747,81 @@ self_test_action() {
 		esac
 	fi
 
+	if [ "$tunnel_resolve" != 1 ]; then
+		router_dns_tunnel='off'
+	elif [ "$sa" = up ]; then
+		if [ "$domains_engine" = fakeip ]; then
+			if dns_lookup_ipv4_ok openwrt.org 127.0.0.1; then
+				router_dns_tunnel='ok'
+			else
+				router_dns_tunnel='fail'
+			fi
+		else
+			if printf '%s\n' "$dm_servers" | tr ' ' '\n' | grep -q '@ipsec-out$' &&
+			   dns_lookup_ipv4_ok openwrt.org 127.0.0.1; then
+				router_dns_tunnel='ok'
+			else
+				router_dns_tunnel='fail'
+			fi
+		fi
+	fi
+
+	peer_hosts="$(peer_bootstrap_hosts)"
+	wan_dns="$(wan_dns_servers)"
+	set -- $peer_hosts
+	first_peer="${1:-}"
+	if [ -n "$first_peer" ]; then
+		for entry in $dm_servers; do
+			case "$entry" in
+				"/$first_peer/"*)
+					boot_srv="${entry#/$first_peer/}"
+					break
+					;;
+			esac
+		done
+		if [ -z "$boot_srv" ]; then
+			set -- $wan_dns
+			boot_srv="${1:-}"
+		fi
+		if [ -n "$root" ] && [ "${IKEV2_TEST_SELF_TEST_DNS:-0}" != 1 ]; then
+			peer_bootstrap_dns='skipped'
+		elif [ -n "$boot_srv" ] && valid_ipv4 "$boot_srv"; then
+			if dns_lookup_ipv4_ok "$first_peer" "$boot_srv"; then
+				peer_bootstrap_dns='ok'
+			else
+				peer_bootstrap_dns='fail'
+			fi
+		else
+			peer_bootstrap_dns='fail'
+		fi
+	fi
+
+	iran_direct="$(getv_default domains iran_direct 0)"
+	if [ "$domains_engine" != fakeip ] && [ "$tunnel_resolve" = 1 ] && [ -n "$wan_dns" ]; then
+		wan_dns_sync='ok'
+		for want_host in $peer_hosts; do
+			matched_wan=0
+			for wan_ip in $wan_dns; do
+				case " $dm_servers " in
+					*" /$want_host/$wan_ip "*) matched_wan=1; break ;;
+				esac
+			done
+			[ "$matched_wan" = 1 ] || wan_dns_sync='drift'
+		done
+		if [ "$iran_direct" = 1 ]; then
+			matched_wan=0
+			for wan_ip in $wan_dns; do
+				case " $dm_servers " in
+					*" /ir/$wan_ip "*) matched_wan=1; break ;;
+				esac
+			done
+			[ "$matched_wan" = 1 ] || wan_dns_sync='drift'
+		fi
+	fi
+
 	if ip -4 route show table pbr_ikev2out 2>/dev/null | grep -Eq '^unreachable default( |$)'; then
 		failclosed='active'
 	fi
-	iran_direct="$(getv_default domains iran_direct 0)"
 	[ ! -r "$root/etc/ikev2-manager/iran-domains.txt" ] ||
 		iran_domains="$(awk 'NF && $1 !~ /^#/ { n++ } END { print n + 0 }' "$root/etc/ikev2-manager/iran-domains.txt")"
 	[ ! -r "$root/etc/ikev2-manager/iran-cidrs.txt" ] ||
@@ -1696,6 +1842,9 @@ self_test_action() {
 	printf 'tunnel_dns_active=%s\n' "$tdns_active"
 	printf 'tunnel_dns_failures=%s\n' "$tdns_failures"
 	printf 'tunnel_dns_probe=%s\n' "$tdns_probe"
+	printf 'router_dns_tunnel=%s\n' "$router_dns_tunnel"
+	printf 'peer_bootstrap_dns=%s\n' "$peer_bootstrap_dns"
+	printf 'wan_dns_sync=%s\n' "$wan_dns_sync"
 	printf 'failclosed=%s\n' "$failclosed"
 	printf 'iran_direct=%s\n' "$iran_direct"
 	printf 'iran_domains=%s\n' "$iran_domains"
@@ -1704,7 +1853,7 @@ self_test_action() {
 	printf 'routing_paused=%s\n' "$routing_paused"
 	for field in engine service healthy state; do
 		if [ "$field" = engine ]; then
-			value="$(getv_default domains engine nftset)"
+			value="$domains_engine"
 		else
 			value="$(printf '%s\n' "$domain_status" | sed -n "s/^$field=//p" | tail -n1)"
 		fi
@@ -2010,6 +2159,29 @@ case "${1:-}" in
 		printf 'tunnel_dns_active=%s\n' "$active"
 		printf 'tunnel_dns_failures=%s\n' \
 			"$(sed -n 's/^failures=//p' "$tunnel_dns_state" 2>/dev/null | tail -n1)"
+		domains_engine="$(getv_default domains engine nftset)"
+		tunnel_resolve="$(getv_default dns tunnel_resolve 0)"
+		peer_hosts="$(peer_bootstrap_hosts)"
+		tdns_checked="$(sed -n 's/^updated=//p' "$tunnel_dns_state" 2>/dev/null | tail -n1)"
+		if [ "$domains_engine" = fakeip ]; then
+			if [ "$tunnel_resolve" = 1 ]; then
+				tdns_mode='fakeip'
+			else
+				tdns_mode='fakeip-selected'
+			fi
+			tdns_effective="$active"
+		elif [ "$tunnel_resolve" = 1 ]; then
+			tdns_mode='standard'
+			tdns_effective="$(standard_tunnel_dns_servers)"
+		else
+			tdns_mode='off'
+			tdns_effective=''
+		fi
+		printf 'domains_engine=%s\n' "$domains_engine"
+		printf 'tunnel_dns_mode=%s\n' "$tdns_mode"
+		printf 'tunnel_dns_effective=%s\n' "$tdns_effective"
+		printf 'tunnel_dns_peer_bootstrap=%s\n' "${peer_hosts:-none}"
+		printf 'tunnel_dns_checked=%s\n' "$tdns_checked"
 		read_health_status
 		printf 'health=%s\n' "$health_state"
 		printf 'probe_failures=%s\n' "$health_probe_failures"

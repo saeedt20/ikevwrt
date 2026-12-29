@@ -1,13 +1,13 @@
 # IkevWrt Engineering Handoff
 
-Status snapshot as of `2026-12-28` for continuing work on `saeedt20/ikevwrt`.
+Status snapshot as of `2026-12-29` for continuing work on `saeedt20/ikevwrt`.
 
 ## Repository and release state
 
 - **Default branch:** `main`.
 - **Current package identity (`release.env` and `Makefile`):**
   - `PKG_NAME=luci-app-ikev2-manager`
-  - `PKG_VERSION=1.14.3`
+  - `PKG_VERSION=1.14.4`
   - `PKG_RELEASE=` (empty)
   - `PKG_ARCH=all` (IPK); target-specific OpenWrt APK reports `aarch64_cortex-a53`
 - **Target hardware profile (`apk-feed.env`):**
@@ -19,6 +19,11 @@ Status snapshot as of `2026-12-28` for continuing work on `saeedt20/ikevwrt`.
   - SDK SHA-256: `42c9befba9da5d98c56a73bdeafca58e4c988bea7771ea6c048c7a23797f4bfb`
   - Public signing key: `keys/ikevwrt-release.pem` (SHA-256 `20d0fc385c67eaba9e5620650fa8452a8ea21c10dc1e7fb35f3ed5eb8a4a0965`)
   - GitHub Actions secret: `IKEVWRT_APK_SIGNING_KEY` synced on `2026-12-25` (never readable outside Actions)
+- **Completed in 1.14.4:**
+  - Early-boot DNS hijack (`ikev2-device-routing early-dns` from `ikev2-xfrm.init`), opt-in `globals.block_doh` (public DoH WAN `:443` reject + `dnsmasq` DoH/Private Relay canaries), and Standard-mode live Tunnel DNS monitoring in `tunnel_dns_check()` with answer-section IPv4 parsing.
+  - Down-state failover rotation in `ikev2-health.sh` (rotates via `auto-recover` after 3 down checks with WAN up, `auto_recover=1`, and `backup_servers`) plus 1-click **Use fastest** server picker in `client.js` (selects lowest-RTT primary and fills up to 3 backup servers).
+  - Opt-in `globals.filter_aaaa` (reversible `dhcp.@dnsmasq[0].filter_aaaa`) and `globals.ipv4_only` (`pbr.config.ipv6_enabled=0`, skipping IPv6 fail-closed check and IPv6 PBR set dump/restore in `pbr.user.ikev2out` and `ikev2-health.sh`).
+  - Live Tunnel DNS active path & WAN peer bootstrap summary in `client-get`/`client.js`, expanded `self-test` (`router_dns_tunnel`, `peer_bootstrap_dns`, `wan_dns_sync`), and weekly/manual `.github/workflows/update-iran-lists.yml` + `scripts/update-iran-lists.py`.
 - **Completed in 1.14.3:**
   - Native Standard-mode (`nftset`) Tunnel DNS in `ikev2-domain-router.sh` using `@ipsec-out` upstreams with dynamic WAN bootstrap rules for VPN peer hostnames and `/ir/`, migration from manual `@ipsec-out` configs, and idempotent `sync-tunnel-dns` / `restore-tunnel-dns` hooks across system, client, Iran-direct, PBR, hotplug, and health flows.
   - Reliable (`fakeip`) mode boot-deadlock fix (top-priority `peer_dns_rule` routing VPN peer hostnames to `upstream`), migration-safe `upstream_dns()`, and split `iran-direct-dns` domain-only ruleset for `sing-box` `1.14+` compatibility.
@@ -74,11 +79,11 @@ Status snapshot as of `2026-12-28` for continuing work on `saeedt20/ikevwrt`.
 Keep these synchronized across `menu.json`, `Makefile`, `scripts/stage-package.sh`, `docs/MAP.md`, and every `'require ...'` line (enforced by `scripts/check-luci-ui-contract.sh`):
 
 - Shared module: `shared-v26.js` (`STYLE_ID = 'ikev2-manager-styles-v13'`)
-- Overview: `setup-v18.js`
-- Outbound tunnel: `client-v19.js`
+- Overview: `setup-v19.js`
+- Outbound tunnel: `client-v20.js`
 - Policy Routing: `editor-v19.js`
 - Status widget: `06_ikev2-manager-v4.js`
-- `Makefile` `postinst` and `scripts/stage-package.sh` clean up superseded `v23–v25`, `v15–v18`, and `v1–v3` assets.
+- `Makefile` `postinst` and `scripts/stage-package.sh` clean up superseded `v23–v25`, `v15–v19`, and `v1–v3` assets.
 
 ## Verification status
 

@@ -42,9 +42,13 @@ done
 [ ! -d "$work/lock" ] && [ ! -d "$work/action.lock" ]
 [ "$(uci -q get ikev2-manager.domains.iran_direct)" = 1 ]
 # The status path is available offline and reports the packaged domain and CIDR counts.
+expected_domains="$(wc -l <"$IKEV2_IRAN_BUNDLE" | tr -d ' ')"
+expected_cidrs="$(wc -l <"$IKEV2_IRAN_CIDR_BUNDLE" | tr -d ' ')"
+[ "$expected_domains" -ge 40000 ]
+[ "$expected_cidrs" -ge 2000 ]
 run status >"$work/report"
-grep -Fxq 'domains=57559' "$work/report"
-grep -Fxq 'cidrs=2739' "$work/report"
+grep -Fxq "domains=$expected_domains" "$work/report"
+grep -Fxq "cidrs=$expected_cidrs" "$work/report"
 # A failed routing transition preserves the previous setting and releases locks.
 TEST_PBR_FAIL=1 run _run disable failure >/dev/null
 grep -Fxq state=error "$work/status"
@@ -78,4 +82,23 @@ rm -f "$work/etc/iran-extra.txt"
 for action in refresh refresh-async refresh-if-due; do
 	if run "$action" >/dev/null 2>&1; then echo "Retired action accepted: $action" >&2; exit 1; fi
 done
+# Verify the offline Iran-list refresh generator filters RFC1918 CIDRs and normalizes domains.
+mkdir -p "$work/gen-in" "$work/gen-out"
+printf 'domain:ir\ndomain:Example.IR\nfull:digikala.com\nregexp:^foo\n#comment\n' >"$work/gen-in/ir.txt"
+printf '5.160.0.0/24\n5.160.1.0/24\n10.202.10.10/31\n192.168.1.0/24\n2a14:ef80::/29\n' >"$work/gen-in/cidrs.txt"
+python3 "$root/scripts/update-iran-lists.py" \
+	--local-domains "$work/gen-in/ir.txt" \
+	--local-cidrs "$work/gen-in/cidrs.txt" \
+	--out-dir "$work/gen-out" \
+	--tag 202612290000 --commit 1111111111111111111111111111111111111111 \
+	--published 2026-12-29 --no-min-check >/dev/null
+grep -Fxq 'ir' "$work/gen-out/domains.lst"
+grep -Fxq 'example.ir' "$work/gen-out/domains.lst"
+grep -Fxq 'digikala.com' "$work/gen-out/domains.lst"
+grep -Fxq '5.160.0.0/23' "$work/gen-out/cidrs.lst"
+grep -Fxq '2a14:ef80::/29' "$work/gen-out/cidrs.lst"
+if grep -Eq '^(10\.|192\.168\.)' "$work/gen-out/cidrs.lst"; then
+	echo 'update-iran-lists.py failed to filter RFC1918 CIDRs' >&2; exit 1
+fi
+grep -Fq 'Pinned release tag: `202612290000`' "$work/gen-out/SOURCE.md"
 printf 'offline Iran snapshot and routing rollback tests OK\n'

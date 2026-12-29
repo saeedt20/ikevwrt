@@ -19,7 +19,7 @@
   <a href="https://github.com/saeedt20/ikevwrt/releases/latest">Releases</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/OPENWRT25.md#signed-release-apks">Install &amp; keys</a> ·
-  <a href="docs/RELEASE-1.14.3.md">Release notes</a> ·
+  <a href="docs/RELEASE-1.14.4.md">Release notes</a> ·
   <a href="https://github.com/saeedt20/ikevwrt/issues">Issues</a>
 </p>
 
@@ -33,11 +33,11 @@ Connect an OpenWrt router to Windscribe or any custom IKEv2 VPN server and steer
 
 | Area | What it does |
 | --- | --- |
-| **Outbound IKEv2** | Connects via strongSwan (`swanctl`) with EAP-MSCHAPv2, EAP-TLS, or `pubkey` certificate auth, optional private server CA upload, backup failover servers, opt-in auto-recovery, and live exit IP/cipher diagnostics. |
-| **Windscribe & custom servers** | Searchable **72-country / 200-server** Windscribe flag grid with pinned favorites and per-country latency probes, plus a **Custom server** switch for any IKEv2 gateway. |
+| **Outbound IKEv2** | Connects via strongSwan (`swanctl`) with EAP-MSCHAPv2, EAP-TLS, or `pubkey` certificate auth, optional private server CA upload, backup failover servers, opt-in stalled/down auto-recovery, and live exit IP/cipher diagnostics. |
+| **Windscribe & custom servers** | Searchable **72-country / 200-server** Windscribe flag grid with pinned favorites, per-country latency probes, and 1-click **Use fastest** (primary + 3 backups), plus a **Custom server** switch for any IKEv2 gateway. |
 | **Split & Global except Iran** | Choose **Split** (selected domains/IPs via VPN) or **Global except Iran** (all traffic via VPN except bundled Iranian domains and IPv4 networks from [Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules)), with custom additions and `!` exclusions. |
-| **Policy & device routing** | Per-device inclusions and exclusions (PBR, DNS, and Zapret when installed), 1-click static DHCP lease pinning, live traffic counters, FakeIP **Reliable mode** via `sing-box` + `nftables`, and a built-in **Route checker**. |
-| **DNS protection** | Decoupled 4-provider Tunnel DoH (**Cloudflare**, **Google**, **Quad9**, **OpenDNS**), optional plain-DNS redirect (`:53`), DoT blocking (`:853`), router DNS upstream controls, and destination DNS segments. |
+| **Policy & device routing** | Per-device inclusions and exclusions (PBR, DNS, and Zapret when installed), 1-click static DHCP lease pinning, live traffic counters, FakeIP **Reliable mode** via `sing-box` + `nftables`, IPv4-only routing mode, and a built-in **Route checker**. |
+| **DNS protection** | Decoupled 4-provider Tunnel DNS (**Cloudflare**, **Google**, **Quad9**, **OpenDNS**) in both Standard and Reliable modes, early-boot plain-DNS redirect (`:53`), DoT (`:853`) and DoH (`:443`) blocking, `filter_aaaa`, router DNS upstream controls, and destination DNS segments. |
 | **Fail-closed & diagnostics** | Drops routed destinations instead of leaking them over WAN when the tunnel is down, with an explicit pause switch, read-only **Self-test**, redacted **Logs**, and credential-free **Backup & Restore**. |
 
 > **Note:** Since v1.13.5, the inbound server and VPN Users views are removed. Service presets and list provenance remain accessible inside a collapsed disclosure on **Policy Routing**.
@@ -83,7 +83,7 @@ All screenshots are rendered directly from the LuCI views using synthetic demo d
 4. Install it via **System → Software → Upload Package… → Install**, or over SSH:
 
 ```sh
-apk add /tmp/luci-app-ikev2-manager-1.14.2.apk
+apk add /tmp/luci-app-ikev2-manager-1.14.4.apk
 ```
 
 Upgrading over an existing installation preserves outbound settings and custom policies; retired inbound data is kept in a private recovery archive on the router. Open **Services → IKEv2 Manager** to finish setup, or see the [user guide](docs/USAGE.md).
@@ -97,6 +97,8 @@ Upgrading over an existing installation preserves outbound settings and custom p
 | [docs/OPENWRT25.md](docs/OPENWRT25.md) | Signed APK setup, SDK build steps, and OpenWrt 25.12 notes |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | Diagnostics, troubleshooting, pause/resume, and rollback |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Secret handling, APK scans, and synthetic screenshot policy |
+| [docs/RELEASE-1.14.4.md](docs/RELEASE-1.14.4.md) | v1.14.4 early-boot DNS hijack, DoH blocking, failover, Use fastest, IPv4-only mode, and live DNS diagnostics |
+| [docs/RELEASE-1.14.3.md](docs/RELEASE-1.14.3.md) | v1.14.3 native Standard-mode Tunnel DNS, FakeIP peer bootstrap, and LuCI Overview guards |
 | [docs/RELEASE-1.14.2.md](docs/RELEASE-1.14.2.md) | v1.14.2 OpenWrt 25.12.7 / oneshot PBR 1.2.4+ fix and upgrade guide |
 | [docs/RELEASE-1.14.1.md](docs/RELEASE-1.14.1.md) | v1.14.1 changelog, bug fixes, new features, and install guide |
 | [docs/RELEASE-1.14.0.md](docs/RELEASE-1.14.0.md) | v1.14.0 Windscribe picker, Iran CIDR bundle, and UI redesign notes |

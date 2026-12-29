@@ -7,7 +7,7 @@ PKG_NAME:=luci-app-ikev2-manager
 # canonical build (scripts/build-ipk.sh). These SDK literals are kept in sync
 # manually because OpenWrt's relative include path is unreliable;
 # scripts/check-version-sync.sh fails the canonical build if they drift (B3).
-PKG_VERSION:=1.14.3
+PKG_VERSION:=1.14.4
 PKG_RELEASE:=
 PKG_LICENSE:=MIT GPL-3.0-only
 PKG_MAINTAINER:=saeedt20
@@ -186,8 +186,8 @@ define Package/luci-app-ikev2-manager/install
 	$(INSTALL_DATA) ./luci-ikev2-manager/status-widget.js $(1)/www/luci-static/resources/view/status/include/06_ikev2-manager-v4.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-manager
-	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v18.js
-	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v19.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/setup.js $(1)/www/luci-static/resources/view/ikev2-manager/setup-v19.js
+	$(INSTALL_DATA) ./luci-ikev2-manager/client.js $(1)/www/luci-static/resources/view/ikev2-manager/client-v20.js
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/ikev2-domains
 	$(INSTALL_DATA) ./luci-ikev2-domains/editor.js $(1)/www/luci-static/resources/view/ikev2-domains/editor-v19.js
@@ -223,11 +223,13 @@ rm -rf /tmp/luci-modulecache
 	/www/luci-static/resources/view/ikev2-manager/client-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v17.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v18.js \
+	/www/luci-static/resources/view/ikev2-manager/client-v19.js \
 	/www/luci-static/resources/view/ikev2-manager/settings.js \
 	/www/luci-static/resources/view/ikev2-manager/setup.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v15.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v17.js \
+	/www/luci-static/resources/view/ikev2-manager/setup-v18.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v2.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v3.js \
 	/www/luci-static/resources/view/ikev2-manager/users-v4.js \

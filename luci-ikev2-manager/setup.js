@@ -231,6 +231,9 @@ function checkRows(doctor) {
 		    /^\d+KiB$/.test(shown)) {
 			shown = common.formatBytes(Number(shown.slice(0, -3)) * 1024);
 		}
+		else if (key === 'failclosed_ipv6_route' && shown === 'ipv4-only') {
+			shown = 'Skipped (IPv4-only)';
+		}
 		else if (key === 'system_clock') {
 			var clock = new Date(shown);
 			if (!isNaN(clock.getTime()))
@@ -583,6 +586,9 @@ return view.extend({
 		var enabled = input('checkbox', value.configured);
 		var dnsEnforce = input('checkbox', value.dns_enforce);
 		var blockDot = input('checkbox', value.block_dot);
+		var blockDoh = input('checkbox', value.block_doh);
+		var filterAaaa = input('checkbox', value.filter_aaaa);
+		var ipv4Only = input('checkbox', value.ipv4_only);
 		var save = E('button', { 'class': 'cbi-button cbi-button-apply' }, [ _('Apply') ]);
 		var applyResult = common.inlineResult();
 		var installDeps = E('button', { 'class': 'cbi-button cbi-button-action' }, [
@@ -618,6 +624,7 @@ return view.extend({
 		var depsChecks = E('div', {});
 		var depsResult = common.inlineResult();
 		var depsPill = common.pill('', 'neutral');
+		var ipv6FailfastPill = common.pill('', 'neutral');
 
 		function renderDependencyChecks() {
 			depRows = checkRows(doctor);
@@ -632,8 +639,14 @@ return view.extend({
 			configLoaded = value.configured === '0' || value.configured === '1';
 			routingPaused = value.routing_paused === '1';
 			domainRuntime = domainRuntimeStatus(value);
-			if (syncFields !== false)
+			if (syncFields !== false) {
 				enabled.checked = value.configured === '1';
+				dnsEnforce.checked = value.dns_enforce === '1';
+				blockDot.checked = value.block_dot === '1';
+				blockDoh.checked = value.block_doh === '1';
+				filterAaaa.checked = value.filter_aaaa === '1';
+				ipv4Only.checked = value.ipv4_only === '1';
+			}
 			// Disabling must always remain available for an already managed router,
 			// even when a runtime check is degraded. Package readiness only gates a
 			// fresh enable; runtime drift is repaired by Apply, not dependency install.
@@ -675,6 +688,10 @@ return view.extend({
 				ready ? 'good' : (known ? 'bad' : 'warn'));
 			installDeps.style.display = known && !ready ? '' : 'none';
 			removeDeps.style.display = ready ? '' : 'none';
+			common.setPill(ipv6FailfastPill,
+				value.ipv6_failfast === 'active' ? _('Active') :
+					(value.ipv6_failfast === 'na' ? _('Not needed') : _('Off')),
+				value.ipv6_failfast === 'active' ? 'good' : 'neutral');
 			renderDependencyChecks();
 		}
 
@@ -719,15 +736,17 @@ return view.extend({
 				return name && name !== selectedWan;
 			}).join(' ');
 			var args = [
-				'set',
+				'set-async',
 				enabled.checked ? '1' : '0',
 				selectedWan,
 				protectedVal,
 				dnsEnforce.checked ? '1' : '0',
 				blockDot.checked ? '1' : '0',
-				'0'
+				'0',
+				blockDoh.checked ? '1' : '0',
+				filterAaaa.checked ? '1' : '0',
+				ipv4Only.checked ? '1' : '0'
 			];
-			args[0] = 'set-async';
 			return common.runJob({
 				button: save,
 				result: applyResult,
@@ -882,8 +901,6 @@ return view.extend({
 					var nextValue = common.parseKeyValues(responses[1].stdout || '');
 					if (nextValue.configured === '0' || nextValue.configured === '1') {
 						value = nextValue;
-						dnsEnforce.checked = value.dns_enforce === '1';
-						blockDot.checked = value.block_dot === '1';
 						reloaded = true;
 					}
 				}
@@ -950,7 +967,15 @@ return view.extend({
 							common.toggleRow(dnsEnforce, _('Redirect plain DNS'),
 								_('Port 53 to router')),
 							common.toggleRow(blockDot, _('Block DNS-over-TLS'),
-								_('Port 853 to WAN'))
+								_('Port 853 to WAN')),
+							common.toggleRow(blockDoh, _('Block DNS-over-HTTPS'),
+								_('Known DoH resolvers on WAN :443')),
+							common.toggleRow(filterAaaa, _('Filter AAAA records'),
+								_('Drop IPv6 DNS answers on IPv4-only networks'))
+						]),
+						E('div', { 'style': 'margin-top:12px' }, [
+							common.toggleRow(ipv4Only, _('IPv4-only routing'),
+								_('Skip IPv6 PBR tables and sets when there is no IPv6 WAN'))
 						]),
 						E('div', { 'class': 'ikev2-health-row', 'style': 'margin-top:12px' }, [
 							E('span', { 'class': 'ikev2-health-copy' }, [
@@ -958,10 +983,7 @@ return view.extend({
 								E('span', { 'class': 'ikev2-toggle-sub' }, [
 									_('Drop to IPv4 when there is no IPv6 WAN') ])
 							]),
-							common.pill(
-								value.ipv6_failfast === 'active' ? _('Active') :
-									(value.ipv6_failfast === 'na' ? _('Not needed') : _('Off')),
-								value.ipv6_failfast === 'active' ? 'good' : 'neutral')
+							ipv6FailfastPill
 						])
 					])),
 				E('details', { 'class': 'ikev2-dns-disclosure' }, [

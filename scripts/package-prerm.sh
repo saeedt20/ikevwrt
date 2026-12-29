@@ -68,7 +68,7 @@ rm -f /var/run/ikev2-manager-server-*.in /var/run/ikev2-manager-profile-*.in
 rm -f /var/run/ikev2-vip4
 rm -f /var/run/ikev2-manager-action.status /var/run/ikev2-system-action.status
 rm -f /var/run/ikev2-action.lock.status /var/run/ikev2-domain-router.status
-rm -f /var/run/ikev2-health.status /var/run/ikev2-health-probe.state
+rm -f /var/run/ikev2-health.status /var/run/ikev2-health-probe.state /var/run/ikev2-down-failures.state
 rm -f /var/run/ikev2-health-recovery.last /var/run/ikev2-auto-connect.attempt
 rm -f /var/run/ikev2-user-policy.signature /var/run/ikev2-user-policy.sessions
 rm -f /var/run/ikev2-user-policy.lock/pid

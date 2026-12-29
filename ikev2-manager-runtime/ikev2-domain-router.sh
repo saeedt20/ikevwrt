@@ -1712,6 +1712,16 @@ EOF
 	' "$work/answer"
 )
 
+nslookup_has_ipv4() {
+	bounded_nslookup "$1" "$2" | awk '
+		/^Name:/ { answer=1; next }
+		answer && /^Address[^:]*:/ {
+			for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) found=1
+		}
+		END { exit !found }
+	'
+}
+
 probe_tunnel_dns() {
 	local endpoint="$1" bootstrap preferred attempted_bootstraps=''
 	probe_bootstrap=''
@@ -1741,9 +1751,9 @@ rendered_tunnel_dns() {
 }
 
 tunnel_dns_check() {
-	local selected failures old_state rendered rendered_endpoint state_selected state_configured parsed bootstrap
+	local selected failures old_state rendered rendered_endpoint state_selected state_configured parsed bootstrap engine
 	init_config
-	[ "$(defaultv domains engine nftset)" = fakeip ] || return 0
+	engine="$(defaultv domains engine nftset)"
 	[ "$(defaultv client enabled 0)" = 1 ] || return 0
 	ip link show ipsec-out >/dev/null 2>&1 || return 0
 	validate_tunnel_dns
@@ -1756,6 +1766,20 @@ tunnel_dns_check() {
 		failures="$(sed -n 's/^failures=//p' "$tunnel_dns_state" 2>/dev/null | tail -n1)"
 	fi
 	case "$failures" in '' | *[!0-9]*) failures=0 ;; esac
+	if [ "$engine" != fakeip ]; then
+		[ "$(defaultv dns tunnel_resolve 0)" = 1 ] || return 0
+		[ "$(defaultv domains paused 0)" != 1 ] || return 0
+		tunnel_route_up || return 0
+		bootstrap="$(selected_tunnel_bootstrap)"
+		if uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | grep -Fq '@ipsec-out' &&
+		   nslookup_has_ipv4 openwrt.org 127.0.0.1; then
+			save_tunnel_dns_state "$selected" 0 "$bootstrap" 0
+			return 0
+		fi
+		failures=$((failures + 1))
+		save_tunnel_dns_state "$selected" "$failures" "$bootstrap" 0
+		return 1
+	fi
 	if probe_tunnel_dns "$selected"; then
 		# The active bootstrap was tried first. Change it only after a real DNS
 		# failure there and a successful query through another configured one.

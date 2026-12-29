@@ -358,4 +358,40 @@ printf '%s\n' "$restore_block" | grep -Fq '${restore_prefix}0x00000000${restore_
 	exit 1
 }
 
+# Block DNS-over-HTTPS emits the public DoH IPv4 set and rejects WAN :443, and
+# early-dns installs DNS hijack/DoH guards at boot before PBR exists so a later
+# full sync cleanly upgrades the table.
+cat >"$tmp/bin/uci" <<'EOF'
+#!/bin/sh
+case "$*" in
+	'-q get ikev2-manager.globals.configured') echo 1 ;;
+	'-q get ikev2-manager.domains.engine') echo nftset ;;
+	'-q get ikev2-manager.domains.routing_mode') echo split ;;
+	'-q get ikev2-manager.domains.paused') echo 0 ;;
+	'-q get ikev2-manager.globals.device_schema') echo 2 ;;
+	'-q get ikev2-manager.globals.source_interface') echo lan ;;
+	'-q get ikev2-manager.globals.wan_interface') echo wan ;;
+	'-q get ikev2-manager.globals.dns_enforce') echo 1 ;;
+	'-q get ikev2-manager.globals.block_dot') echo 1 ;;
+	'-q get ikev2-manager.globals.block_doh') echo 1 ;;
+	'-q get network.lan.device') echo br-lan ;;
+	'-q get network.wan.device') echo eth0 ;;
+	'show ikev2-manager') echo '' ;;
+	*) exit 1 ;;
+esac
+EOF
+chmod 755 "$tmp/bin/uci"
+rm -f "$tmp/rules.nft" "$IKEV2_DEVICE_SIGNATURE"
+"$helper" early-dns
+grep -Fq 'set doh_servers_ipv4 {' "$tmp/rules.nft"
+grep -Fq 'comment "ikev2-device:dns-enforce"' "$tmp/rules.nft"
+grep -Fq 'comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+if [ -e "$IKEV2_DEVICE_SIGNATURE" ]; then
+	printf '%s\n' 'early-dns unexpectedly wrote the full sync signature' >&2
+	exit 1
+fi
+"$helper" sync
+grep -Fq 'comment "ikev2-device:doh-block"' "$tmp/rules.nft"
+"$helper" check
+
 printf '%s\n' 'device routing checks OK'

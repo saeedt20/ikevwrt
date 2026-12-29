@@ -17,6 +17,10 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 grep -Fq 'dns_probe_interval=60' "$root/ikev2-manager-runtime/ikev2-health.sh"
 grep -Fq 'pbr_dump_interval=60' "$root/ikev2-manager-runtime/ikev2-health.sh"
+grep -Fq 'down_failures_state=' "$root/ikev2-manager-runtime/ikev2-health.sh"
+grep -Fq '[ "$down_failures" -ge 3 ]' "$root/ikev2-manager-runtime/ikev2-health.sh"
+grep -Fq 'ikev2-manager.client.backup_servers' "$root/ikev2-manager-runtime/ikev2-health.sh"
+grep -Fq 'if ipv6_pbr_enabled; then' "$root/ikev2-manager-runtime/ikev2-health.sh"
 if grep -Fq '/usr/libexec/ikev2-domains-restart' \
 	"$root/ikev2-manager-runtime/ikev2-health.sh"; then
 	printf '%s\n' 'health watcher can still trigger a global PBR rebuild' >&2

@@ -717,19 +717,35 @@ const failedGetTest = failedGetView.load().then(function(failedData) {
 
 // Unchecking managed mode on a configured router must prompt confirm; cancel restores checkbox.
 let setAsyncCalls = 0;
+let lastSetAsyncArgs = null;
 let confirmCalls = 0;
 const prevConfirm = windowStub.confirm;
 const confirmFs = {
 	exec: function(helper, args) {
-		if (args[0] === 'set-async') setAsyncCalls++;
-		return Promise.resolve({ stdout: '' });
+		if (args[0] === 'set-async') {
+			setAsyncCalls++;
+			lastSetAsyncArgs = args.slice();
+			return Promise.resolve({ code: 0, stdout: 'action_id=setup-test\n' });
+		}
+		if (args[0] === 'action-status')
+			return Promise.resolve({ code: 0, stdout: 'action_id=setup-test\nstate=ok\n' });
+		if (args[0] === 'get')
+			return Promise.resolve({ code: 0, stdout: setupValue });
+		if (args[0] === 'doctor-ui')
+			return Promise.resolve({ code: 0, stdout: doctorOut });
+		return Promise.resolve({ code: 0, stdout: '' });
 	}
 };
-const confirmView = loadModule('setup.js', common, confirmFs);
+const confirmCommon = loadModule('shared.js', null, confirmFs);
+const confirmView = loadModule('setup.js', confirmCommon, confirmFs);
 const confirmPage = confirmView.render([
-	{ stdout: setupValue }, { stdout: doctorOut }, { stdout: '' },
+	{ stdout: setupValue + '\nblock_doh=1\nfilter_aaaa=1\nipv4_only=1' }, { stdout: doctorOut }, { stdout: '' },
 	{ stdout: '' }, { stdout: '' }, { stdout: '' }
 ]);
+if (!hasText(confirmPage, 'Block DNS-over-HTTPS') ||
+    !hasText(confirmPage, 'Filter AAAA records') ||
+    !hasText(confirmPage, 'IPv4-only routing'))
+	fail('setup.js missing Block DNS-over-HTTPS, Filter AAAA records, or IPv4-only routing toggle');
 const confirmSwitches = walk(confirmPage, []).filter(n => n.tagName === 'INPUT' && n.attrs.type === 'checkbox');
 const confirmApplyBtn = findNodesByClass(confirmPage, 'cbi-button-apply', [])[0];
 windowStub.confirm = function() { confirmCalls++; return false; };
@@ -738,9 +754,66 @@ confirmApplyBtn.listeners.click();
 windowStub.confirm = prevConfirm;
 if (confirmCalls !== 1 || setAsyncCalls !== 0 || !confirmSwitches[0].checked)
 	fail('canceling managed-mode disable did not abort set-async and restore the toggle');
+// Submitting with managed mode still enabled forwards block_doh, filter_aaaa, and ipv4_only.
+const setupArgsTest = Promise.resolve(confirmApplyBtn.listeners.click()).then(function() {
+	if (!lastSetAsyncArgs || lastSetAsyncArgs.length !== 10 ||
+	    lastSetAsyncArgs[7] !== '1' || lastSetAsyncArgs[8] !== '1' || lastSetAsyncArgs[9] !== '1')
+		fail('setup.js set-async did not forward block_doh, filter_aaaa, and ipv4_only: ' + JSON.stringify(lastSetAsyncArgs));
+});
+
+// Use fastest button probes country servers, selects the lowest-RTT host, and fills backup servers.
+const fastestFs = {
+	exec: function(helper, args) {
+		if (args && args[0] === 'probe-servers') {
+			const hosts = String(args[1] || '').split(',').filter(Boolean);
+			const lines = hosts.map(function(h, idx) {
+				const rtt = idx === 1 ? 28 : (idx === 0 ? 115 : (45 + idx * 10));
+				return 'host=' + h + '\tok=1\trtt=' + rtt + '\tip=198.51.100.' + (idx + 1);
+			});
+			return Promise.resolve({ code: 0, stdout: lines.join('\n') + '\n' });
+		}
+		return Promise.resolve({ code: 0, stdout: '' });
+	},
+	stat: function() { return Promise.resolve({}); },
+	write: function() { return Promise.resolve(); }
+};
+const fastestCommon = loadModule('shared.js', null, fastestFs);
+const fastestView = loadModule('client.js', fastestCommon, fastestFs);
+const fastestClientGet = clientGet + '\ntunnel_dns_mode=standard\ntunnel_dns_effective=1.1.1.1@ipsec-out 1.0.0.1@ipsec-out\ntunnel_dns_peer_bootstrap=pdx-302-ike.whiskergalaxy.com\n';
+const fastestData = [
+	{ stdout: fastestClientGet }, { stdout: '' }, { stdout: '0\n' },
+	{ stdout: '' }, { stdout: dnsGet }, { stdout: '' }
+];
+fastestData.ready = true;
+const fastestPage = fastestView.render(fastestData);
+function walkAll(node, out) {
+	if (!node || typeof node !== 'object') return out;
+	out.push(node);
+	(node.children || []).forEach(function(child) { walkAll(child, out); });
+	return out;
+}
+const allFastestNodes = walkAll(fastestPage, []);
+const livePathNode = allFastestNodes.filter(n => n.attrs && n.attrs['data-role'] === 'tunnel-dns-path')[0];
+const peerBootNode = allFastestNodes.filter(n => n.attrs && n.attrs['data-role'] === 'tunnel-dns-peer')[0];
+if (!livePathNode || livePathNode.textContent.indexOf('1.1.1.1@ipsec-out') < 0)
+	fail('Tunnel DNS live active path was not rendered');
+if (!peerBootNode || peerBootNode.textContent.indexOf('pdx-302-ike.whiskergalaxy.com') < 0)
+	fail('Tunnel DNS peer bootstrap hostname was not rendered');
+const usBtn = allFastestNodes.filter(n => n.attrs && n.attrs['data-country'] === 'US')[0];
+if (!usBtn) fail('US country button missing for Use fastest test');
+usBtn.listeners.click();
+const useFastestBtn = walkAll(fastestPage, []).filter(n => n.attrs && n.attrs['data-action'] === 'use-fastest')[0];
+if (!useFastestBtn) fail('Use fastest button missing in city panel');
+const backupInput = allFastestNodes.filter(n => n.tagName === 'INPUT' && n.attrs && n.attrs.placeholder === 'nl.windscribe.com de.windscribe.com')[0];
+if (!backupInput) fail('backup servers input missing for Use fastest test');
+const fastestTest = useFastestBtn.listeners.click().then(function() {
+	const backups = (backupInput.value || '').trim().split(/\s+/).filter(Boolean);
+	if (backups.length !== 3)
+		fail('Use fastest did not populate 3 backup servers, got: ' + backupInput.value);
+});
 
 const expectedKinds = [ 'cert', 'key', 'ca' ];
-Promise.all([ setupLoadTest, failedGetTest, preservationTest, serverSaveTest, tdnsApplyTest ].concat(pickers.map(function(picker, index) {
+Promise.all([ setupLoadTest, failedGetTest, preservationTest, serverSaveTest, tdnsApplyTest, setupArgsTest, fastestTest ].concat(pickers.map(function(picker, index) {
 	const field = picker.children[0];
 	const button = picker.children[1];
 	const chooser = picker.children[2];

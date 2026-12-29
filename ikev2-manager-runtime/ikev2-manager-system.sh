@@ -669,7 +669,9 @@ doctor() {
 			printf 'failclosed_route=warn:missing\n'
 			[ "${IKEV2_DOCTOR_ALLOW_RUNTIME_REPAIR:-0}" = 1 ] || ok=0
 		fi
-		if failclosed_ipv6_check; then
+		if [ "$(defaultv globals ipv4_only 0)" = 1 ]; then
+			printf 'failclosed_ipv6_route=ok:ipv4-only\n'
+		elif failclosed_ipv6_check; then
 			printf 'failclosed_ipv6_route=ok\n'
 		else
 			printf 'failclosed_ipv6_route=warn:missing\n'
@@ -1398,10 +1400,14 @@ sync_pbr() {
 		uci commit "$config"
 	fi
 	uci set pbr.config.enabled='1'
-	# The IKEv2 tunnel is IPv4-only. Enabling IPv6 processing makes PBR create
-	# an unreachable IPv6 route for this interface, so selected AAAA destinations
-	# fail closed and clients fall back to IPv4 through the tunnel.
-	uci set pbr.config.ipv6_enabled='1'
+	# The IKEv2 tunnel is IPv4-only. By default, enabling IPv6 processing makes
+	# PBR create an unreachable IPv6 route for this interface so AAAA destinations
+	# fail closed. Opt-in ipv4_only skips IPv6 PBR tables and sets on IPv4-only WANs.
+	if [ "$(defaultv globals ipv4_only 0)" = 1 ]; then
+		uci set pbr.config.ipv6_enabled='0'
+	else
+		uci set pbr.config.ipv6_enabled='1'
+	fi
 	uci set pbr.config.resolver_set='dnsmasq.nftset'
 	uci set pbr.config.strict_enforcement='1'
 	add_list_unique pbr config supported_interface ikev2out
@@ -3020,6 +3026,84 @@ resume_routing_impl() {
 	dns_query_ok || die 'Routing resumed but DNS is not resolving'
 }
 
+apply_dnsmasq_policy() {
+	local dns_enf="$1" block_doh_v="$2" filter_aaaa_v="$3"
+	local dnsmasq_init="${IKEV2_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+	local cur_filter prev_filter saved_filter cur_addrs kept desired cur_norm entry changed=0
+
+	uci -q get 'dhcp.@dnsmasq[0]' >/dev/null 2>&1 || return 0
+
+	cur_filter="$(uci -q get 'dhcp.@dnsmasq[0].filter_aaaa' 2>/dev/null || true)"
+	saved_filter="$(uci -q get "$config.globals.dnsmasq_filter_aaaa_saved" 2>/dev/null || echo 0)"
+	if [ "$filter_aaaa_v" = 1 ]; then
+		if [ "$saved_filter" != 1 ]; then
+			uci set "$config.globals.dnsmasq_prev_filter_aaaa=$cur_filter" || return 1
+			uci set "$config.globals.dnsmasq_filter_aaaa_saved=1" || return 1
+			uci commit "$config" || return 1
+		fi
+		if [ "$cur_filter" != 1 ]; then
+			uci set 'dhcp.@dnsmasq[0].filter_aaaa=1' || return 1
+			changed=1
+		fi
+	elif [ "$saved_filter" = 1 ]; then
+		prev_filter="$(uci -q get "$config.globals.dnsmasq_prev_filter_aaaa" 2>/dev/null || true)"
+		if [ -n "$prev_filter" ]; then
+			if [ "$cur_filter" != "$prev_filter" ]; then
+				uci set "dhcp.@dnsmasq[0].filter_aaaa=$prev_filter" || return 1
+				changed=1
+			fi
+		elif [ -n "$cur_filter" ]; then
+			uci -q delete 'dhcp.@dnsmasq[0].filter_aaaa' || true
+			changed=1
+		fi
+		uci -q delete "$config.globals.dnsmasq_prev_filter_aaaa" || true
+		uci -q delete "$config.globals.dnsmasq_filter_aaaa_saved" || true
+		uci commit "$config" || return 1
+	fi
+
+	cur_addrs="$(uci -q get 'dhcp.@dnsmasq[0].address' 2>/dev/null || true)"
+	kept=''
+	cur_norm=''
+	for entry in $cur_addrs; do
+		cur_norm="${cur_norm:+$cur_norm }$entry"
+		case "$entry" in
+			/use-application-dns.net/ | /mask.icloud.com/ | /mask-h2.icloud.com/) continue ;;
+		esac
+		kept="${kept:+$kept }$entry"
+	done
+	desired="$kept"
+	if [ "$dns_enf" = 1 ] || [ "$block_doh_v" = 1 ]; then
+		desired="${desired:+$desired }/use-application-dns.net/"
+	fi
+	if [ "$block_doh_v" = 1 ]; then
+		desired="${desired:+$desired }/mask.icloud.com/ /mask-h2.icloud.com/"
+	fi
+	if [ "$cur_norm" != "$desired" ]; then
+		uci -q delete 'dhcp.@dnsmasq[0].address' || true
+		for entry in $desired; do
+			uci add_list "dhcp.@dnsmasq[0].address=$entry" || return 1
+		done
+		changed=1
+	fi
+
+	if [ "$changed" = 1 ]; then
+		uci commit dhcp || return 1
+		[ ! -x "$dnsmasq_init" ] || "$dnsmasq_init" restart >/dev/null 2>&1 || return 1
+	fi
+	return 0
+}
+
+sync_dnsmasq_policy() {
+	apply_dnsmasq_policy \
+		"$(defaultv globals dns_enforce 0)" \
+		"$(defaultv globals block_doh 0)" \
+		"$(defaultv globals filter_aaaa 0)"
+}
+
+clear_dnsmasq_policy() {
+	apply_dnsmasq_policy 0 0 0
+}
+
 remove_managed() {
 	# Stop the reconciler before removing any runtime it owns.  Leaving it alive
 	# until the end lets a health cycle recreate the inbound, device or FakeIP
@@ -3037,6 +3121,7 @@ remove_managed() {
 		/usr/libexec/ikev2-domain-router deactivate >/dev/null 2>&1 || return 1
 		/usr/libexec/ikev2-domain-router restore-tunnel-dns >/dev/null 2>&1 || return 1
 	fi
+	clear_dnsmasq_policy >/dev/null 2>&1 || true
 	if [ -x /etc/init.d/ikev2-dns-segments ]; then
 		/etc/init.d/ikev2-dns-segments stop >/dev/null 2>&1 || return 1
 		/etc/init.d/ikev2-dns-segments disable >/dev/null 2>&1 || return 1
@@ -3126,6 +3211,7 @@ apply_system_inner() {
 		die 'Dependency check failed; run ikev2-manager-system doctor'
 	sync_network
 	sync_pbr
+	sync_dnsmasq_policy || die 'Unable to apply dnsmasq DNS policy'
 	# Fail-closed behavior has two native layers: an unreachable PBR default and
 	# XFRM policy drop when no matching SA exists.
 	rm -f /usr/share/nftables.d/chain-pre/forward/20-ikev2-killswitch.nft
@@ -3141,8 +3227,10 @@ apply_system_inner() {
 		die 'fw4 forward chain has no zone forwarding after apply (LAN->WAN would be dropped); rolled back'
 	failclosed_check >/dev/null ||
 		die 'PBR fail-closed route validation failed'
-	failclosed_ipv6_check >/dev/null ||
-		die 'PBR IPv6 fail-closed route validation failed'
+	if [ "$(defaultv globals ipv4_only 0)" != 1 ]; then
+		failclosed_ipv6_check >/dev/null ||
+			die 'PBR IPv6 fail-closed route validation failed'
+	fi
 	ensure_ipv6_failfast
 	/etc/init.d/ikev2-health start >/dev/null 2>&1 || true
 	if [ "$(getv domains engine)" = fakeip ] &&
@@ -3202,6 +3290,9 @@ show_config() {
 	printf 'source_zones=%s\n' "$(get_list globals source_zone)"
 	printf 'dns_enforce=%s\n' "$(getv globals dns_enforce)"
 	printf 'block_dot=%s\n' "$(getv globals block_dot)"
+	printf 'block_doh=%s\n' "$(defaultv globals block_doh 0)"
+	printf 'filter_aaaa=%s\n' "$(defaultv globals filter_aaaa 0)"
+	printf 'ipv4_only=%s\n' "$(defaultv globals ipv4_only 0)"
 	printf 'source_include_vpn=%s\n' "$(defaultv globals source_include_vpn 1)"
 	for field in engine service dnsmasq_upstream dnsmasq_cache nft rule healthy state message; do
 		if [ "$field" = engine ]; then
@@ -3211,7 +3302,8 @@ show_config() {
 		fi
 		printf 'domain_%s=%s\n' "$field" "$value"
 	done
-	if failclosed_ipv6_check >/dev/null 2>&1; then
+	if ip -6 route show default 2>/dev/null | grep -q 'unreachable' ||
+	   failclosed_ipv6_check >/dev/null 2>&1; then
 		printf 'ipv6_failfast=active\n'
 	elif ip -6 route show default 2>/dev/null | grep -q .; then
 		printf 'ipv6_failfast=na\n'
@@ -3324,6 +3416,9 @@ persist_base_config() {
 	set_list globals source_zone "$source_zones" || return 1
 	uci set "$config.globals.dns_enforce=$dns_enforce" || return 1
 	uci set "$config.globals.block_dot=$block_dot" || return 1
+	uci set "$config.globals.block_doh=$block_doh" || return 1
+	uci set "$config.globals.filter_aaaa=$filter_aaaa" || return 1
+	uci set "$config.globals.ipv4_only=$ipv4_only" || return 1
 	uci set "$config.globals.source_include_vpn=$include_vpn" || return 1
 	uci commit "$config" || return 1
 	[ "$(getv globals configured)" = "$enabled" ] || return 1
@@ -3333,6 +3428,9 @@ persist_base_config() {
 	[ "$(normalize_list "$(get_list globals source_zone)")" = "$source_zones" ] || return 1
 	[ "$(getv globals dns_enforce)" = "$dns_enforce" ] || return 1
 	[ "$(getv globals block_dot)" = "$block_dot" ] || return 1
+	[ "$(defaultv globals block_doh 0)" = "$block_doh" ] || return 1
+	[ "$(defaultv globals filter_aaaa 0)" = "$filter_aaaa" ] || return 1
+	[ "$(defaultv globals ipv4_only 0)" = "$ipv4_only" ] || return 1
 	[ "$(getv globals source_include_vpn)" = "$include_vpn" ]
 }
 
@@ -3344,6 +3442,9 @@ base_config_matches() {
 	[ "$(normalize_list "$(get_list globals source_zone)")" = "$source_zones" ] &&
 	[ "$(getv globals dns_enforce)" = "$dns_enforce" ] &&
 	[ "$(getv globals block_dot)" = "$block_dot" ] &&
+	[ "$(defaultv globals block_doh 0)" = "$block_doh" ] &&
+	[ "$(defaultv globals filter_aaaa 0)" = "$filter_aaaa" ] &&
+	[ "$(defaultv globals ipv4_only 0)" = "$ipv4_only" ] &&
 	[ "$(getv globals source_include_vpn)" = "$include_vpn" ]
 }
 
@@ -3360,15 +3461,18 @@ disabled_runtime_absent() {
 }
 
 set_config() {
-	[ "$#" -eq 5 ] || [ "$#" -eq 6 ] ||
-		die 'Expected: configured wan_interface source_interfaces dns_enforce block_dot [source_include_vpn]'
+	[ "$#" -ge 5 ] && [ "$#" -le 9 ] ||
+		die 'Expected: configured wan_interface source_interfaces dns_enforce block_dot [source_include_vpn [block_doh [filter_aaaa [ipv4_only]]]]'
 	enabled="$1"
 	wan_interface="$2"
 	source_interfaces="$3"
 	dns_enforce="$4"
 	block_dot="$5"
-	# Optional 6th arg keeps older callers working; absent -> preserve current.
+	# Optional args 6-9 keep older callers working; absent -> preserve current.
 	include_vpn="${6:-$(defaultv globals source_include_vpn 1)}"
+	block_doh="${7:-$(defaultv globals block_doh 0)}"
+	filter_aaaa="${8:-$(defaultv globals filter_aaaa 0)}"
+	ipv4_only="${9:-$(defaultv globals ipv4_only 0)}"
 
 	[ "$enabled" = 0 ] || [ "$enabled" = 1 ] || die 'Invalid enabled value'
 	valid_name "$wan_interface" || die 'Invalid WAN network interface'
@@ -3376,6 +3480,9 @@ set_config() {
 	[ "$dns_enforce" = 0 ] || [ "$dns_enforce" = 1 ] || die 'Invalid DNS enforcement value'
 	[ "$block_dot" = 0 ] || [ "$block_dot" = 1 ] || die 'Invalid DoT block value'
 	[ "$include_vpn" = 0 ] || [ "$include_vpn" = 1 ] || die 'Invalid VPN-server inclusion value'
+	[ "$block_doh" = 0 ] || [ "$block_doh" = 1 ] || die 'Invalid DoH block value'
+	[ "$filter_aaaa" = 0 ] || [ "$filter_aaaa" = 1 ] || die 'Invalid AAAA filter value'
+	[ "$ipv4_only" = 0 ] || [ "$ipv4_only" = 1 ] || die 'Invalid IPv4-only value'
 	source_interfaces="$(normalize_list "$source_interfaces")"
 	uci -q get "network.$wan_interface" >/dev/null 2>&1 ||
 		die "WAN network '$wan_interface' does not exist"
@@ -3684,7 +3791,7 @@ case "${1:-}" in
 		;;
 	failclosed-check)
 		failclosed_check
-		failclosed_ipv6_check
+		[ "$(defaultv globals ipv4_only 0)" = 1 ] || failclosed_ipv6_check
 		printf 'failclosed_route=ok\n'
 		;;
 	install-deps)
@@ -3832,6 +3939,12 @@ case "${1:-}" in
 		;;
 	_sync-pbr)
 		sync_pbr
+		;;
+	_sync-dnsmasq-policy)
+		sync_dnsmasq_policy
+		;;
+	_clear-dnsmasq-policy)
+		clear_dnsmasq_policy
 		;;
 	_sync-firewall)
 		# Drop legacy UCI redirects and refresh the dedicated atomic nftables

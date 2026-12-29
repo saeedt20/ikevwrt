@@ -717,7 +717,7 @@ function lookupWindscribeServer(rawHost) {
 	return first ? (WINDSCRIBE_BY_HOST[first.toLowerCase()] || null) : null;
 }
 
-function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, onSaveFavorites) {
+function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, onSaveFavorites, onApplyFastest) {
 	var rawAddress = String(initialAddress || '').trim();
 	var rawRemoteId = String(initialRemoteId || '').trim();
 	var matched = lookupWindscribeServer(rawAddress);
@@ -952,6 +952,21 @@ function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, on
 		}
 		var rttNodes = {};
 		var cityButtons = [];
+		var cityButtonsByHost = {};
+		function selectServerRecord(srv) {
+			selectedHost = srv.host;
+			selectedRemoteId = srv.host;
+			matched = srv;
+			isLegacy = false;
+			var target = cityButtonsByHost[srv.host];
+			cityButtons.forEach(function(other) {
+				var on = other === target;
+				other.classList.toggle('selected', on);
+				other.setAttribute('aria-pressed', on ? 'true' : 'false');
+			});
+			renderFavorites();
+			updateSummary();
+		}
 		var cityItems = country.servers.map(function(srv) {
 			var active = srv.host === selectedHost;
 			var pinned = isFavorite(srv.host);
@@ -987,51 +1002,85 @@ function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, on
 				starBtn.title = nowPinned ? _('Unpin server') : _('Pin server');
 			});
 			btn.addEventListener('click', function() {
-				selectedHost = srv.host;
-				selectedRemoteId = srv.host;
-				matched = srv;
-				isLegacy = false;
-				cityButtons.forEach(function(other) {
-					var on = other === btn;
-					other.classList.toggle('selected', on);
-					other.setAttribute('aria-pressed', on ? 'true' : 'false');
-				});
-				renderFavorites();
-				updateSummary();
+				selectServerRecord(srv);
 			});
 			cityButtons.push(btn);
+			cityButtonsByHost[srv.host] = btn;
 			return E('div', { 'class': 'ikev2-city-item' }, [ btn, starBtn ]);
 		});
 
 		var probeResult = common.inlineResult();
+		function probeCountryServers() {
+			var hosts = country.servers.slice(0, 10).map(function(s) { return s.host; });
+			return common.execChecked(helper, [ 'probe-servers', hosts.join(',') ],
+				_('Latency test failed')).then(function(response) {
+				((response && response.stdout) || '').replace(/\r/g, '').split('\n').forEach(function(line) {
+					if (!line.trim()) return;
+					var rec = {};
+					line.split('\t').forEach(function(part) {
+						var eq = part.indexOf('=');
+						if (eq > 0) rec[part.slice(0, eq)] = part.slice(eq + 1);
+					});
+					if (rec.host) {
+						rttByHost[rec.host] = rec;
+						if (rttNodes[rec.host])
+							formatRttNode(rttNodes[rec.host], rec);
+					}
+				});
+			});
+		}
 		var probeBtn = E('button', {
 			'type': 'button',
 			'class': 'cbi-button'
 		}, [ _('Test latency') ]);
 		probeBtn.addEventListener('click', function() {
-			var hosts = country.servers.slice(0, 10).map(function(s) { return s.host; });
 			return common.runAction({
 				button: probeBtn,
 				result: probeResult,
 				busy: _('Probing...'),
 				failure: _('Probe failed'),
 				run: function() {
-					return common.execChecked(helper, [ 'probe-servers', hosts.join(',') ],
-						_('Latency test failed')).then(function(response) {
-						((response && response.stdout) || '').replace(/\r/g, '').split('\n').forEach(function(line) {
-							if (!line.trim()) return;
-							var rec = {};
-							line.split('\t').forEach(function(part) {
-								var eq = part.indexOf('=');
-								if (eq > 0) rec[part.slice(0, eq)] = part.slice(eq + 1);
-							});
-							if (rec.host) {
-								rttByHost[rec.host] = rec;
-								if (rttNodes[rec.host])
-									formatRttNode(rttNodes[rec.host], rec);
-							}
-						});
+					return probeCountryServers().then(function() {
 						probeResult.clear();
+					});
+				}
+			});
+		});
+		var useFastestBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button',
+			'data-action': 'use-fastest'
+		}, [ _('Use fastest') ]);
+		useFastestBtn.addEventListener('click', function() {
+			var testable = country.servers.slice(0, 10);
+			var needsProbe = testable.some(function(srv) { return !rttByHost[srv.host]; });
+			return common.runAction({
+				button: useFastestBtn,
+				result: probeResult,
+				busy: _('Finding fastest...'),
+				failure: _('Probe failed'),
+				run: function() {
+					return (needsProbe ? probeCountryServers() : Promise.resolve()).then(function() {
+						var ranked = testable.map(function(srv) {
+							var rec = rttByHost[srv.host];
+							var ms = rec && rec.ok === '1' && rec.rtt ? Number(rec.rtt) : NaN;
+							return isNaN(ms) ? null : { srv: srv, rtt: ms };
+						}).filter(Boolean).sort(function(a, b) {
+							return a.rtt - b.rtt;
+						});
+						if (!ranked.length)
+							throw new Error(_('No reachable servers in this country.'));
+						var best = ranked[0];
+						var backups = ranked.slice(1, 4).map(function(item) { return item.srv.host; });
+						selectServerRecord(best.srv);
+						if (onApplyFastest)
+							onApplyFastest(best.srv.host, backups);
+						if (backups.length)
+							probeResult.ok(_('Selected %s (%d ms) with %d backups. Save to apply.')
+								.format(best.srv.city, best.rtt, backups.length));
+						else
+							probeResult.ok(_('Selected %s (%d ms). Save to apply.')
+								.format(best.srv.city, best.rtt));
 					});
 				}
 			});
@@ -1050,7 +1099,8 @@ function buildServerPicker(initialAddress, initialRemoteId, initialFavorites, on
 				]),
 				E('span', { 'class': 'ikev2-city-panel-actions' }, [
 					probeResult.node,
-					probeBtn
+					probeBtn,
+					useFastestBtn
 				])
 			]),
 			E('div', { 'class': 'ikev2-city-grid' }, cityItems)
@@ -1214,6 +1264,8 @@ return view.extend({
 		var accumulatedTrafficCard = liveCard(_('Total tunnel traffic'));
 		var tunnelDnsWarnPill = common.pill('', 'warn');
 		tunnelDnsWarnPill.style.display = 'none';
+		var tunnelDnsLivePath = E('code', { 'data-role': 'tunnel-dns-path' }, [ '-' ]);
+		var tunnelDnsPeerBootstrap = E('code', { 'data-role': 'tunnel-dns-peer' }, [ '-' ]);
 
 		function updateConnectionView() {
 			var stalled = Boolean(child && value.health === 'degraded');
@@ -1286,6 +1338,19 @@ return view.extend({
 			else {
 				tunnelDnsWarnPill.style.display = 'none';
 			}
+			var tdnsMode = value.tunnel_dns_mode || '';
+			var tdnsEff = value.tunnel_dns_effective || value.tunnel_dns_active || '-';
+			if (tdnsMode === 'standard')
+				tunnelDnsLivePath.textContent = _('Standard') + ': ' + tdnsEff;
+			else if (tdnsMode === 'fakeip')
+				tunnelDnsLivePath.textContent = _('Reliable (all DNS)') + ': ' + tdnsEff;
+			else if (tdnsMode === 'fakeip-selected')
+				tunnelDnsLivePath.textContent = _('Reliable (selected)') + ': ' + tdnsEff;
+			else
+				tunnelDnsLivePath.textContent = _('Router DNS (tunnel DNS off)');
+			var peerBoot = value.tunnel_dns_peer_bootstrap || '';
+			tunnelDnsPeerBootstrap.textContent = (peerBoot && peerBoot !== 'none') ?
+				peerBoot + ' (WAN)' : _('None (IP gateway)');
 		}
 
 		function refreshClientState() {
@@ -1306,11 +1371,17 @@ return view.extend({
 			return refreshClientState();
 		}, 5);
 		var enabled = input('checkbox', value.enabled);
+		var backupServers = input('text', value.backup_servers || '', {
+			'placeholder': 'nl.windscribe.com de.windscribe.com',
+			'autocomplete': 'off'
+		});
 		var serverPicker = buildServerPicker(value.remote_address, value.remote_id,
 			value.favorite_servers, function(nextFavorites) {
 				L.resolveDefault(fs.exec(helper, [
 					'client-favorites', nextFavorites.length ? nextFavorites.join(',') : 'none'
 				]), null);
+			}, function(primary, backups) {
+				backupServers.value = backups.join(' ');
 			});
 		var username = input('text', value.username, { 'autocomplete': 'off' });
 		var authMethodSelect = E('select', { 'class': 'cbi-input-select' }, [
@@ -1326,10 +1397,6 @@ return view.extend({
 		});
 		var serverCa = input('text', value.server_ca || '', {
 			'placeholder': '/etc/ikev2-manager/ca.pem'
-		});
-		var backupServers = input('text', value.backup_servers || '', {
-			'placeholder': 'nl.windscribe.com de.windscribe.com',
-			'autocomplete': 'off'
 		});
 		var autoRecover = input('checkbox', value.auto_recover || '0');
 		function materialPicker(field, kind) {
@@ -2132,12 +2199,29 @@ return view.extend({
 								(st.tunnel_dns_probe === 'fail' ? 'bad' : 'neutral');
 							var tdnsVal = st.tunnel_dns_probe === 'ok' ? _('Reachable') :
 								(st.tunnel_dns_probe === 'fail' ? _('Failed') : _('Not tested'));
+							var rdnsTone = st.router_dns_tunnel === 'ok' ? 'good' :
+								(st.router_dns_tunnel === 'fail' ? 'bad' : 'neutral');
+							var rdnsVal = st.router_dns_tunnel === 'ok' ? _('OK') :
+								(st.router_dns_tunnel === 'fail' ? _('Failed') :
+									(st.router_dns_tunnel === 'off' ? _('Off') : _('Not tested')));
+							var peerTone = st.peer_bootstrap_dns === 'ok' ? 'good' :
+								(st.peer_bootstrap_dns === 'fail' ? 'bad' : 'neutral');
+							var peerVal = st.peer_bootstrap_dns === 'ok' ? _('Reachable (WAN)') :
+								(st.peer_bootstrap_dns === 'fail' ? _('Failed') :
+									(st.peer_bootstrap_dns === 'na' ? _('Not needed') : _('Not tested')));
+							var wanSyncTone = st.wan_dns_sync === 'ok' ? 'good' :
+								(st.wan_dns_sync === 'drift' ? 'warn' : 'neutral');
+							var wanSyncVal = st.wan_dns_sync === 'ok' ? _('In sync') :
+								(st.wan_dns_sync === 'drift' ? _('Out of sync') : _('Not applicable'));
 							selfTestOutput.style.display = '';
 							selfTestOutput.replaceChildren(
 								row(_('Tunnel SA'), st.tunnel_sa === 'up' ? _('Up') : _('Down'),
 									st.tunnel_sa === 'up' ? 'good' : 'bad'),
 								row(_('Exit IP'), exitText, null),
 								row(_('Tunnel DNS'), tdnsVal, tdnsTone),
+								row(_('Router tunnel DNS'), rdnsVal, rdnsTone),
+								row(_('Peer bootstrap DNS'), peerVal, peerTone),
+								row(_('WAN DNS sync'), wanSyncVal, wanSyncTone),
 								row(_('Fail-closed'), st.failclosed === 'active' ? _('Active') : _('Missing'),
 									st.failclosed === 'active' ? 'good' : 'bad'),
 								row(_('Iran direct'), st.iran_direct === '1' ?
@@ -2198,10 +2282,10 @@ return view.extend({
 						_('Optional PEM CA certificate for private or self-signed IKEv2 gateways.')),
 					serverCaPicker,
 					common.fieldLabel(_('Backup servers'),
-						_('Space- or comma-separated fallback hosts used when auto-recovery rotates a stalled tunnel.')),
+						_('Space- or comma-separated fallback hosts used when auto-recovery rotates a stalled or down tunnel.')),
 					backupServers,
 					common.fieldLabel(_('Auto-recover stalled tunnel'),
-						_('Reconnects or rotates to backup servers after 3 consecutive health probe failures.')),
+						_('Reconnects or rotates to backup servers after 3 consecutive stalled or down health checks.')),
 					common.switchLabel(autoRecover),
 					common.fieldLabel(_('DPD interval'),
 						_('Dead peer detection in seconds.')),
@@ -2276,7 +2360,9 @@ return view.extend({
 						tunnelDnsGrid,
 						E('dl', { 'class': 'ikev2-tunnel-dns-values' }, [
 							E('dt', {}, [ _('DoH server') ]), E('dd', {}, [ tunnelDnsUpstream.node ]),
-							E('dt', {}, [ _('Bootstrap DNS') ]), E('dd', {}, [ tunnelDnsBootstrap.node ])
+							E('dt', {}, [ _('Bootstrap DNS') ]), E('dd', {}, [ tunnelDnsBootstrap.node ]),
+							E('dt', {}, [ _('Active path') ]), E('dd', {}, [ tunnelDnsLivePath ]),
+							E('dt', {}, [ _('Peer bootstrap') ]), E('dd', {}, [ tunnelDnsPeerBootstrap ])
 						]),
 						common.toggleRow(tunnelResolve,
 							_('Resolve all names through the tunnel'),

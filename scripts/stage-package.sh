@@ -89,10 +89,10 @@ install_file 644 luci-ikev2-manager/status-widget.js \
 # what the -vN suffixes are for.
 for view in client; do
 	install_file 644 "luci-ikev2-manager/$view.js" \
-		"/www/luci-static/resources/view/ikev2-manager/$view-v19.js"
+		"/www/luci-static/resources/view/ikev2-manager/$view-v20.js"
 done
 install_file 644 luci-ikev2-manager/setup.js \
-	/www/luci-static/resources/view/ikev2-manager/setup-v18.js
+	/www/luci-static/resources/view/ikev2-manager/setup-v19.js
 install_file 644 luci-ikev2-domains/editor.js /www/luci-static/resources/view/ikev2-domains/editor-v19.js
 
 # The pages show which build is installed. Stamping it here keeps status cheap:
@@ -172,10 +172,12 @@ rm -f /www/luci-static/resources/ikev2-manager/shared-v23.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v15.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/setup-v17.js \
+	/www/luci-static/resources/view/ikev2-manager/setup-v18.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v15.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v16.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v17.js \
 	/www/luci-static/resources/view/ikev2-manager/client-v18.js \
+	/www/luci-static/resources/view/ikev2-manager/client-v19.js \
 	/www/luci-static/resources/view/ikev2-domains/editor-v17.js \
 	/www/luci-static/resources/view/ikev2-domains/editor-v18.js
 rm -rf /tmp/luci-modulecache

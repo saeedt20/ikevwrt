@@ -11,22 +11,25 @@ done
 [ -n "$ikev2_table_id" ] || return 1
 [ "$(uci -q get ikev2-manager.globals.configured)" = 1 ] || return 0
 ensure_failclosed_default 4 "$ikev2_table_id" || return 1
-if [ "$(uci -q get pbr.config.ipv6_enabled 2>/dev/null || echo 0)" = 1 ]; then
+ikev2_ipv6_enabled="$(uci -q get pbr.config.ipv6_enabled 2>/dev/null || echo 0)"
+if [ "$ikev2_ipv6_enabled" = 1 ]; then
 	ensure_failclosed_default 6 "$ikev2_table_id" || return 1
 fi
 
 # Refill the domain set from the ikev2-health dump after a firewall/pbr
 # restart flushed it. Restore happens regardless of tunnel state: marked
 # traffic is held by the unreachable PBR default instead of leaking.
-# IPv6 destinations are restored too. PBR marks them into an unreachable IPv6
-# table because the outbound tunnel is IPv4-only.
+# IPv6 destinations are restored too when PBR IPv6 is enabled. PBR marks them
+# into an unreachable IPv6 table because the outbound tunnel is IPv4-only.
 # This file is sourced by PBR, so variables are prefixed to avoid clashes.
 # PBR overrides the `nft` command while sourcing includes (it appends every
 # `nft ...` call into its generated ruleset, which breaks `nft -f` and makes
 # PBR fail to start). Call the binary by full path to actually execute, the
 # same way PBR's own pbr.user.dnsprefetch example does.
 ikev2_nft='/usr/sbin/nft'
-for ikev2_family in 4 6; do
+ikev2_families='4'
+[ "$ikev2_ipv6_enabled" = 1 ] && ikev2_families='4 6'
+for ikev2_family in $ikev2_families; do
 	ikev2_set="$(
 		"$ikev2_nft" list table inet fw4 2>/dev/null |
 			sed -n "s/^[[:space:]]*set \(pbr_ikev2out_${ikev2_family}_dst_ip_[^[:space:]]*\) {.*/\1/p" |

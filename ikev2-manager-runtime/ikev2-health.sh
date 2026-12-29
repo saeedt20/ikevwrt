@@ -19,6 +19,7 @@ volatile_set6_dump='/var/run/pbr-ikev2-set6.dump'
 persistent_set6_dump='/etc/ikev2-manager/pbr-set6.dump'
 probe_state='/var/run/ikev2-health-probe.state'
 probe_interval=20
+down_failures_state='/var/run/ikev2-down-failures.state'
 dns_probe_state='/var/run/ikev2-dns-segments-probe.state'
 dns_probe_interval=60
 tunnel_dns_probe_state='/var/run/ikev2-tunnel-dns-probe.state'
@@ -128,9 +129,23 @@ dump_pbr_set() {
 	fi
 }
 
+ipv6_pbr_enabled() {
+	[ "$(uci -q get pbr.config.ipv6_enabled 2>/dev/null || echo 0)" = 1 ]
+}
+
+auto_recover_cooldown() {
+	local cd
+	cd="$(uci -q get ikev2-manager.client.reconnect_cooldown 2>/dev/null || echo 15)"
+	case "$cd" in '' | *[!0-9]*) cd=15 ;; esac
+	[ "$cd" -ge 60 ] || cd=60
+	printf '%s\n' "$cd"
+}
+
 dump_pbr_sets() {
 	dump_pbr_set 4 "$volatile_set_dump"
-	dump_pbr_set 6 "$volatile_set6_dump"
+	if ipv6_pbr_enabled; then
+		dump_pbr_set 6 "$volatile_set6_dump"
+	fi
 }
 
 persist_pbr_sets() {
@@ -141,7 +156,7 @@ persist_pbr_sets() {
 		chmod 600 "${persistent_set_dump}.new"
 		mv "${persistent_set_dump}.new" "$persistent_set_dump"
 	fi
-	if [ -s "$volatile_set6_dump" ]; then
+	if ipv6_pbr_enabled && [ -s "$volatile_set6_dump" ]; then
 		cp "$volatile_set6_dump" "${persistent_set6_dump}.new"
 		chmod 600 "${persistent_set6_dump}.new"
 		mv "${persistent_set6_dump}.new" "$persistent_set6_dump"
@@ -227,7 +242,7 @@ while true; do
 	client_enabled="$(uci -q get ikev2-manager.client.enabled || echo 0)"
 	raw="$(swanctl --list-sas --raw 2>/dev/null || true)"
 	if [ "$client_enabled" != 1 ]; then
-		rm -f /var/run/ikev2-vip4
+		rm -f /var/run/ikev2-vip4 "$down_failures_state"
 		/usr/share/pbr/pbr.user.ikev2out || :
 		state=client-disabled
 		[ "$routing_policy_state" = ok ] || state=degraded
@@ -245,6 +260,7 @@ while true; do
 	fi
 
 	if [ "$client_enabled" = 1 ] && has_proxy4 "$raw"; then
+		rm -f "$down_failures_state"
 		if /usr/libexec/ikev2-sync-vips &&
 			/usr/share/pbr/pbr.user.ikev2out; then
 			now="$(date +%s)"
@@ -268,9 +284,7 @@ while true; do
 			if [ "$failures" -ge 3 ] &&
 			   [ "$(uci -q get ikev2-manager.client.auto_recover 2>/dev/null || echo 0)" = 1 ] &&
 			   ip -4 route show table main default 2>/dev/null | grep -q .; then
-				recover_cooldown="$(uci -q get ikev2-manager.client.reconnect_cooldown 2>/dev/null || echo 15)"
-				case "$recover_cooldown" in '' | *[!0-9]*) recover_cooldown=15 ;; esac
-				[ "$recover_cooldown" -ge 60 ] || recover_cooldown=60
+				recover_cooldown="$(auto_recover_cooldown)"
 				if periodic_due "$now" /var/run/ikev2-auto-recover.state "$recover_cooldown"; then
 					mark_periodic "$now" /var/run/ikev2-auto-recover.state
 					logger -t ikev2-health "tunnel data probe failed $failures times; running auto-recover" || :
@@ -285,7 +299,30 @@ while true; do
 		rm -f "$probe_state"
 		rm -f /var/run/ikev2-vip4
 		/usr/share/pbr/pbr.user.ikev2out || :
-		printf 'state=down updated=%s\n' "$(date +%s)" >"$status_file"
+		down_now="$(date +%s)"
+		printf 'state=down updated=%s\n' "$down_now" >"$status_file"
+		# When the current gateway stays down while WAN is reachable, rotate to
+		# configured backup servers once three consecutive checks fail.
+		if ip -4 route show table main default 2>/dev/null | grep -q .; then
+			down_failures="$(cat "$down_failures_state" 2>/dev/null || echo 0)"
+			case "$down_failures" in '' | *[!0-9]*) down_failures=0 ;; esac
+			down_failures=$((down_failures + 1))
+			printf '%s\n' "$down_failures" >"${down_failures_state}.new"
+			mv "${down_failures_state}.new" "$down_failures_state"
+			if [ "$down_failures" -ge 3 ] &&
+			   [ "$(uci -q get ikev2-manager.client.auto_recover 2>/dev/null || echo 0)" = 1 ] &&
+			   [ -n "$(uci -q get ikev2-manager.client.backup_servers 2>/dev/null || true)" ]; then
+				recover_cooldown="$(auto_recover_cooldown)"
+				if periodic_due "$down_now" /var/run/ikev2-auto-recover.state "$recover_cooldown"; then
+					mark_periodic "$down_now" /var/run/ikev2-auto-recover.state
+					logger -t ikev2-health "tunnel down for $down_failures checks; rotating via auto-recover" || :
+					/usr/libexec/ikev2-manager auto-recover >/dev/null 2>&1 || :
+					rm -f "$down_failures_state"
+				fi
+			fi
+		else
+			rm -f "$down_failures_state"
+		fi
 	fi
 
 	loop_now="$(date +%s)"

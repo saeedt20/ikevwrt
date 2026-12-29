@@ -48,6 +48,9 @@ case "$command" in
 			ikev2-manager.client.tunnel_dns_upstream) printf '%s\n' 'https://cloudflare-dns.com/dns-query' ;;
 			ikev2-manager.client.tunnel_dns_bootstrap) printf '%s\n' '1.1.1.1:53 1.0.0.1:53' ;;
 			ikev2-manager.client.custom_config) printf '%s\n' "$TEST_CUSTOM_MODE" ;;
+			ikev2-manager.domains.iran_direct) [ -n "${TEST_IRAN_DIRECT:-}" ] && printf '%s\n' "$TEST_IRAN_DIRECT" || exit 1 ;;
+			ikev2-manager.dns.tunnel_resolve) [ -n "${TEST_TUNNEL_RESOLVE:-}" ] && printf '%s\n' "$TEST_TUNNEL_RESOLVE" || exit 1 ;;
+			'dhcp.@dnsmasq[0].server') [ -n "${TEST_DNSMASQ_SERVER:-}" ] && printf '%s\n' "$TEST_DNSMASQ_SERVER" || exit 1 ;;
 			*) exit 1 ;;
 		esac
 		;;
@@ -333,5 +336,28 @@ wout="$(run_manager widget-status)"
 printf '%s\n' "$wout" | grep -Fxq 'health=degraded'
 printf '%s\n' "$wout" | grep -Fxq 'exit_ip=198.51.100.42'
 printf '%s\n' "$wout" | grep -Fxq 'exit_loc=DE'
+
+# client-get and self-test must report live Standard-mode tunnel DNS path,
+# peer bootstrap hostnames, and WAN DNS sync (both in-sync and drift).
+mkdir -p "$tmp/root/tmp/resolv.conf.d"
+printf 'nameserver 192.168.1.1\n' >"$tmp/root/tmp/resolv.conf.d/resolv.conf.auto"
+cg="$(TEST_TUNNEL_RESOLVE=1 TEST_IRAN_DIRECT=1 \
+	TEST_DNSMASQ_SERVER='1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /vpn.example.test/192.168.1.1 /ir/192.168.1.1' \
+	run_manager client-get)"
+printf '%s\n' "$cg" | grep -Fxq 'domains_engine=nftset'
+printf '%s\n' "$cg" | grep -Fxq 'tunnel_dns_mode=standard'
+printf '%s\n' "$cg" | grep -Fxq 'tunnel_dns_effective=1.1.1.1@ipsec-out 1.0.0.1@ipsec-out'
+printf '%s\n' "$cg" | grep -Fxq 'tunnel_dns_peer_bootstrap=vpn.example.test'
+st_ok="$(TEST_TUNNEL_RESOLVE=1 TEST_IRAN_DIRECT=1 \
+	TEST_DNSMASQ_SERVER='1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /vpn.example.test/192.168.1.1 /ir/192.168.1.1' \
+	run_manager self-test)"
+printf '%s\n' "$st_ok" | grep -Fxq 'router_dns_tunnel=skipped'
+printf '%s\n' "$st_ok" | grep -Fxq 'peer_bootstrap_dns=skipped'
+printf '%s\n' "$st_ok" | grep -Fxq 'wan_dns_sync=ok'
+printf 'nameserver 192.168.99.1\n' >"$tmp/root/tmp/resolv.conf.d/resolv.conf.auto"
+st_drift="$(TEST_TUNNEL_RESOLVE=1 TEST_IRAN_DIRECT=1 \
+	TEST_DNSMASQ_SERVER='1.1.1.1@ipsec-out 1.0.0.1@ipsec-out /vpn.example.test/192.168.1.1 /ir/192.168.1.1' \
+	run_manager self-test)"
+printf '%s\n' "$st_drift" | grep -Fxq 'wan_dns_sync=drift'
 
 printf 'client transaction tests OK\n'

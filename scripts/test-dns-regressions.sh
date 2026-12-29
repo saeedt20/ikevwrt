@@ -302,9 +302,13 @@ IKEV2_IRAN_DIR="$tmp/iran" \
 IKEV2_DOMAIN_WORK_DIR="$tmp/work" \
 IKEV2_TUNNEL_DNS_STATE="$tmp/tunnel-dns.state" \
  sh "$root/ikev2-manager-runtime/ikev2-domain-router.sh" render
-jq -e '.rules[0].domain_suffix | length == 57559' "$tmp/iran-rules.json" >/dev/null
-jq -e '.rules[0].ip_cidr | length == 2739' "$tmp/iran-rules.json" >/dev/null
-jq -e '(.rules[0].domain_suffix | length == 57559) and (.rules[0].ip_cidr == null)' "$tmp/iran-dns-rules.json" >/dev/null
+expected_iran_domains="$(wc -l <"$root/luci-ikev2-domains/iran/domains.lst" | tr -d ' ')"
+expected_iran_cidrs="$(wc -l <"$root/luci-ikev2-domains/iran/cidrs.lst" | tr -d ' ')"
+[ "$expected_iran_domains" -ge 40000 ]
+[ "$expected_iran_cidrs" -ge 2000 ]
+jq -e --argjson n "$expected_iran_domains" '.rules[0].domain_suffix | length == $n' "$tmp/iran-rules.json" >/dev/null
+jq -e --argjson n "$expected_iran_cidrs" '.rules[0].ip_cidr | length == $n' "$tmp/iran-rules.json" >/dev/null
+jq -e --argjson n "$expected_iran_domains" '(.rules[0].domain_suffix | length == $n) and (.rules[0].ip_cidr == null)' "$tmp/iran-dns-rules.json" >/dev/null
 jq -e '[.dns.rules[] | select(.rule_set == ["iran-direct-dns"])][0].server == "upstream"' "$tmp/iran-router.json" >/dev/null
 jq -e '[.route.rules[] | select(.rule_set == ["iran-direct"])][0].outbound == "direct-out"' "$tmp/iran-router.json" >/dev/null
 [ -z "${IKEV2_TEST_SING_BOX:-}" ] || "$IKEV2_TEST_SING_BOX" check -c "$tmp/iran-router.json"
@@ -751,6 +755,26 @@ restarts_after_enable="$(grep -cx restart "$tmp/std-dnsmasq.log")"
 [ "$restarts_after_enable" -eq 1 ]
 std_run sync-tunnel-dns
 [ "$(grep -cx restart "$tmp/std-dnsmasq.log")" -eq 1 ]
+# Standard-mode tunnel-dns-check verifies live @ipsec-out resolution and catches
+# SERVFAIL even when nslookup prints an Address line for the local server header.
+IKEV2_TUNNEL_DNS_STATE="$tmp/std-tdns.state" std_run tunnel-dns-check
+grep -Fxq 'failures=0' "$tmp/std-tdns.state"
+cat >"$tmp/std-bin/nslookup" <<'EOF'
+#!/bin/sh
+printf 'Server: 127.0.0.1\nAddress: 127.0.0.1:53\n\n** server can'\''t find %s: SERVFAIL\n' "$1"
+exit 1
+EOF
+chmod 755 "$tmp/std-bin/nslookup"
+if IKEV2_TUNNEL_DNS_STATE="$tmp/std-tdns.state" std_run tunnel-dns-check; then
+	printf '%s\n' 'Standard-mode tunnel-dns-check falsely succeeded on SERVFAIL' >&2
+	exit 1
+fi
+grep -Fxq 'failures=1' "$tmp/std-tdns.state"
+cat >"$tmp/std-bin/nslookup" <<'EOF'
+#!/bin/sh
+printf 'Name: %s\nAddress 1: 198.51.100.10\n' "$1"
+EOF
+chmod 755 "$tmp/std-bin/nslookup"
 UCI_STUB_DIR="$tmp/std-uci" "$tmp/std-bin/uci" set ikev2-manager.client.tunnel_dns_provider=quad9
 std_run sync-tunnel-dns probe
 grep -Fxq '@dnsmasq[0].server=9.9.9.9@ipsec-out 149.112.112.112@ipsec-out /iad-481-ike.whiskergalaxy.com/192.168.1.1 /ir/192.168.1.1' "$tmp/std-uci/dhcp"
@@ -760,5 +784,67 @@ if grep -q '@ipsec-out' "$tmp/std-uci/dhcp"; then
 	printf '%s\n' 'tunnel-resolve 0 left @ipsec-out in dhcp config' >&2
 	exit 1
 fi
+
+# dnsmasq DNS policy manages filter_aaaa and DoH/Private Relay canaries cleanly,
+# preserves user address entries, is idempotent, and restores on clear.
+mkdir -p "$tmp/pol-uci" "$tmp/pol-bin"
+cat >"$tmp/pol-bin/uci" <<EOF
+#!/bin/sh
+exec "$root/scripts/uci-stub.sh" -c "$tmp/pol-uci" "\$@"
+EOF
+cat >"$tmp/pol-bin/dnsmasq-init" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >>"$TEST_POL_DNSMASQ_LOG"
+exit 0
+EOF
+chmod 755 "$tmp/pol-bin"/*
+cat >"$tmp/pol-uci/ikev2-manager" <<'EOF'
+globals=globals
+globals.configured=1
+globals.dns_enforce=1
+globals.block_doh=1
+globals.filter_aaaa=1
+globals.ipv4_only=1
+globals.wan_interface=wan
+globals.source_interface=lan
+EOF
+cat >"$tmp/pol-uci/dhcp" <<'EOF'
+@dnsmasq[0]=dnsmasq
+@dnsmasq[0].address=/custom.lan/192.168.1.50
+EOF
+cat >"$tmp/pol-uci/pbr" <<'EOF'
+config=pbr
+config.enabled=0
+EOF
+: >"$tmp/pol-dnsmasq.log"
+pol_sys() {
+	PATH="$tmp/pol-bin:$PATH" UCI_STUB_DIR="$tmp/pol-uci" \
+	IKEV2_UCI_BIN="$tmp/pol-bin/uci" \
+	TEST_POL_DNSMASQ_LOG="$tmp/pol-dnsmasq.log" \
+	IKEV2_DNSMASQ_INIT="$tmp/pol-bin/dnsmasq-init" \
+	IKEV2_RUNTIME_LIB_DIR="$root/ikev2-manager-runtime/lib" \
+		sh "$system" "$@"
+}
+pol_sys _sync-dnsmasq-policy
+grep -Fxq '@dnsmasq[0].filter_aaaa=1' "$tmp/pol-uci/dhcp"
+grep -Fq '/custom.lan/192.168.1.50' "$tmp/pol-uci/dhcp"
+grep -Fq '/use-application-dns.net/' "$tmp/pol-uci/dhcp"
+grep -Fq '/mask.icloud.com/' "$tmp/pol-uci/dhcp"
+grep -Fq '/mask-h2.icloud.com/' "$tmp/pol-uci/dhcp"
+[ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 1 ]
+# Idempotent re-run must not restart dnsmasq again.
+pol_sys _sync-dnsmasq-policy
+[ "$(grep -cx restart "$tmp/pol-dnsmasq.log")" -eq 1 ]
+pol_sys _clear-dnsmasq-policy
+if grep -Eq 'filter_aaaa=|use-application-dns\.net|mask\.icloud\.com' "$tmp/pol-uci/dhcp"; then
+	printf '%s\n' '_clear-dnsmasq-policy did not restore dhcp config cleanly' >&2
+	exit 1
+fi
+grep -Fq '/custom.lan/192.168.1.50' "$tmp/pol-uci/dhcp"
+
+# IPv4-only mode sets pbr.config.ipv6_enabled=0 and ikev2-xfrm calls early-dns.
+grep -Fq "uci set pbr.config.ipv6_enabled='0'" "$system"
+grep -Fq 'failclosed_ipv6_route=ok:ipv4-only' "$system"
+grep -Fq '/usr/libexec/ikev2-device-routing early-dns' "$root/ikev2-manager-runtime/ikev2-xfrm.init"
 
 printf '%s\n' 'DNS and reliable-mode regression checks OK'

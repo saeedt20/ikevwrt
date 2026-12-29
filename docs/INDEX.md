@@ -11,7 +11,7 @@ Each entry is `line  name  - purpose`, where the purpose is the first line of
 the comment above the function. Files under 300 lines are omitted: reading
 those whole is cheap enough.
 
-## ikev2-manager-runtime/ikev2-device-routing.sh - 697 lines
+## ikev2-manager-runtime/ikev2-device-routing.sh - 814 lines
 
 15  runtime_exists
 19  runtime_owned
@@ -25,25 +25,27 @@ those whole is cheap enough.
 103  default_route_devices
 119  global_vpn_enabled
 124  collect_policy_ifaces
-175  runtime_matches
-257  policy_runtime_matches
-319  valid_desync_mark
-325  zapret_desync_config
-337  set_elements
-343  write_set
-355  ifname_elements
-361  write_ifname_set
-373  write_dpi_rules
-393  write_route_rules
-405  fakeip_policy_enabled
-410  write_fakeip_rules
-434  wan_pbr_mark_values
-443  sync_runtime
-601  check_runtime
-634  stats_runtime
-656  dns_malformed_stats
+176  runtime_matches
+258  policy_runtime_matches
+328  valid_desync_mark
+334  zapret_desync_config
+346  set_elements
+352  write_set
+364  ifname_elements
+370  write_ifname_set
+382  write_dpi_rules
+402  write_route_rules
+414  fakeip_policy_enabled
+419  write_fakeip_rules
+443  wan_pbr_mark_values
+452  write_dns_policy_chains
+512  early_dns_runtime
+589  sync_runtime
+717  check_runtime
+750  stats_runtime
+772  dns_malformed_stats
 
-## ikev2-manager-runtime/ikev2-domain-router.sh - 2130 lines
+## ikev2-manager-runtime/ikev2-domain-router.sh - 2154 lines
 
 38  die
 43  getv
@@ -114,38 +116,41 @@ those whole is cheap enough.
 1597  repair_runtime
 1622  ensure_runtime
 1630  bounded_nslookup
-1715  probe_tunnel_dns
-1732  rendered_tunnel_dns
-1743  tunnel_dns_check
-1783  prepare
-1789  refresh
-1822  refresh_rules
-1883  adopt_upstream
-1906  activate
-1959  deactivate
-1981  pause_routing  - Pause differs from deactivate: deactivate switches the engine to nftset and
-1992  resume_routing
-2030  fallback
-2041  run_async
-2054  schedule
-2070  status
+1715  nslookup_has_ipv4
+1725  probe_tunnel_dns
+1742  rendered_tunnel_dns
+1753  tunnel_dns_check
+1807  prepare
+1813  refresh
+1846  refresh_rules
+1907  adopt_upstream
+1930  activate
+1983  deactivate
+2005  pause_routing  - Pause differs from deactivate: deactivate switches the engine to nftset and
+2016  resume_routing
+2054  fallback
+2065  run_async
+2078  schedule
+2094  status
 
-## ikev2-manager-runtime/ikev2-health.sh - 317 lines
+## ikev2-manager-runtime/ikev2-health.sh - 354 lines
 
-33  has_proxy4
-37  tunnel_probe
-64  load_probe_state
-82  save_probe
-92  periodic_due
-101  mark_periodic
-106  domain_set_name
-116  dump_pbr_set  - Persist the PBR domain set so pbr.user.ikev2out can restore it after a
-131  dump_pbr_sets
-136  persist_pbr_sets
-151  service_cidr_policy_healthy
-158  ensure_discord_voice_policy
-165  ensure_device_routing_policy
-181  health_cleanup
+34  has_proxy4
+38  tunnel_probe
+65  load_probe_state
+83  save_probe
+93  periodic_due
+102  mark_periodic
+107  domain_set_name
+117  dump_pbr_set  - Persist the PBR domain set so pbr.user.ikev2out can restore it after a
+132  ipv6_pbr_enabled
+136  auto_recover_cooldown
+144  dump_pbr_sets
+151  persist_pbr_sets
+166  service_cidr_policy_healthy
+173  ensure_discord_voice_policy
+180  ensure_device_routing_policy
+196  health_cleanup
 
 ## ikev2-manager-runtime/ikev2-iran-direct.sh - 317 lines
 
@@ -166,7 +171,7 @@ those whole is cheap enough.
 285  write_extra_apply
 294  check_lists
 
-## ikev2-manager-runtime/ikev2-manager-system.sh - 3913 lines
+## ikev2-manager-runtime/ikev2-manager-system.sh - 4026 lines
 
 11  uci
 25  die
@@ -201,99 +206,102 @@ those whole is cheap enough.
 487  validate_runtime_config
 518  doctor_dns_segments_status
 539  doctor
-757  doctor_ui_cache_invalidate
-761  doctor_ui_report
-784  strongswan_security_check
-794  runtime_packages
-836  strongswan_cohort_version
-859  runtime_install_arguments  - Preserve an already installed strongSwan build as one versioned cohort.
-883  verify_install_plan
-898  cleanup_dnsmasq_transaction
-918  deps_status
-929  rollback_dependency_install
-939  run_install_deps  - Heavy installer body. Runs detached (see install_deps) and reports progress
-1192  install_deps
-1208  run_remove_deps  - Restore only packages recorded as application-owned at installation time,
-1275  reset_application_state
-1314  remove_deps
-1328  sync_network
-1337  sync_firewall
-1362  sync_pbr
-1467  ensure_dns_section
-1482  wan_dns_fallbacks
-1496  dns_wan_reachable_fallbacks
-1533  dns_group_answers  - The ordinary health query cannot verify a fallback group, because the primary
-1574  dns_runtime_timeout
-1594  dns_protocol_for_upstream
-1607  valid_dns_ipv4
-1618  valid_dns_hostname
-1634  valid_dns_authority
-1652  valid_dns_endpoint
-1685  valid_dns_endpoint_any
-1691  valid_dns_endpoint_list_any
-1699  valid_dns_bootstrap_endpoint
-1716  valid_dns_bootstrap_literal  - An encrypted bootstrap entry must not need a resolver of its own, so only a
-1740  valid_dns_bootstrap_list
-1749  dns_segment_sections
-1754  valid_dns_suffix_list
-1766  normalize_dns_suffix_list
-1779  dns_suffixes_overlap
-1788  validate_dns_segments
-1828  dns_combined_upstreams
-1836  dnsmasq_combined_servers
-1853  set_uci_list
-1864  dns_service_state
-1889  restore_dns_segment_service_state
-1918  save_dns_state
-1936  repair_dns_original_snapshot
-2012  restore_dns_state
-2047  ensure_dns_original
-2062  rollback_dns_transaction
-2094  abort_dns_transaction
-2102  dns_query_ok
-2144  dns_wan_restart_segments
-2148  dns_wan_restart_proxy
-2152  dns_wan_fallback_refresh
-2216  dns_segments_check
-2289  dns_show
-2351  dns_segment_effective_fallback  - What a segment actually falls back to. An empty segment fallback inherits the
-2371  dns_segments_show
-2387  next_dns_segment_port
-2400  apply_saved_dns
-2407  dns_segment_update
-2474  dns_segment_input
-2487  dns_apply
-2703  dns_set_async
-2735  backup_uci_state
-2776  restore_uci_state
-2831  pbr_restart_checked
-2852  site_link_active  - Cross-package ownership contract. Site Link keeps its last successfully
-2861  site_link_source_active
-2866  site_link_exit_active
-2874  deps_shared_dnsmasq_required  - dependency-state.sh calls this optional hook before restoring the previous
-2882  deps_shared_package_required  - Do not ask the package solver to remove a runtime that an applied Site Link
-2891  reload_pbr_for_site_link
-2909  routing_paused
-2915  pbr_reload_awaiting  - Wait for PBR to come back with the Manager policy in the state we just asked
-2940  pause_routing_impl  - Pause is the reversible alternative to removing managed mode. Nothing is
-2980  undo_routing_pause  - Best-effort return to the running state after a failed pause. It repeats the
-2999  resume_routing_impl
-3023  remove_managed
-3116  apply_system_inner
-3155  apply_system
-3169  disable_managed
-3182  show_config
-3223  set_routing_mode_impl
-3243  config_export
-3257  config_import_impl
-3319  persist_base_config
-3339  base_config_matches
-3350  disabled_runtime_absent
-3362  set_config
-3454  zone_for_network
-3467  coverage_add
-3498  coverage_remove
-3535  run_action
+759  doctor_ui_cache_invalidate
+763  doctor_ui_report
+786  strongswan_security_check
+796  runtime_packages
+838  strongswan_cohort_version
+861  runtime_install_arguments  - Preserve an already installed strongSwan build as one versioned cohort.
+885  verify_install_plan
+900  cleanup_dnsmasq_transaction
+920  deps_status
+931  rollback_dependency_install
+941  run_install_deps  - Heavy installer body. Runs detached (see install_deps) and reports progress
+1194  install_deps
+1210  run_remove_deps  - Restore only packages recorded as application-owned at installation time,
+1277  reset_application_state
+1316  remove_deps
+1330  sync_network
+1339  sync_firewall
+1364  sync_pbr
+1473  ensure_dns_section
+1488  wan_dns_fallbacks
+1502  dns_wan_reachable_fallbacks
+1539  dns_group_answers  - The ordinary health query cannot verify a fallback group, because the primary
+1580  dns_runtime_timeout
+1600  dns_protocol_for_upstream
+1613  valid_dns_ipv4
+1624  valid_dns_hostname
+1640  valid_dns_authority
+1658  valid_dns_endpoint
+1691  valid_dns_endpoint_any
+1697  valid_dns_endpoint_list_any
+1705  valid_dns_bootstrap_endpoint
+1722  valid_dns_bootstrap_literal  - An encrypted bootstrap entry must not need a resolver of its own, so only a
+1746  valid_dns_bootstrap_list
+1755  dns_segment_sections
+1760  valid_dns_suffix_list
+1772  normalize_dns_suffix_list
+1785  dns_suffixes_overlap
+1794  validate_dns_segments
+1834  dns_combined_upstreams
+1842  dnsmasq_combined_servers
+1859  set_uci_list
+1870  dns_service_state
+1895  restore_dns_segment_service_state
+1924  save_dns_state
+1942  repair_dns_original_snapshot
+2018  restore_dns_state
+2053  ensure_dns_original
+2068  rollback_dns_transaction
+2100  abort_dns_transaction
+2108  dns_query_ok
+2150  dns_wan_restart_segments
+2154  dns_wan_restart_proxy
+2158  dns_wan_fallback_refresh
+2222  dns_segments_check
+2295  dns_show
+2357  dns_segment_effective_fallback  - What a segment actually falls back to. An empty segment fallback inherits the
+2377  dns_segments_show
+2393  next_dns_segment_port
+2406  apply_saved_dns
+2413  dns_segment_update
+2480  dns_segment_input
+2493  dns_apply
+2709  dns_set_async
+2741  backup_uci_state
+2782  restore_uci_state
+2837  pbr_restart_checked
+2858  site_link_active  - Cross-package ownership contract. Site Link keeps its last successfully
+2867  site_link_source_active
+2872  site_link_exit_active
+2880  deps_shared_dnsmasq_required  - dependency-state.sh calls this optional hook before restoring the previous
+2888  deps_shared_package_required  - Do not ask the package solver to remove a runtime that an applied Site Link
+2897  reload_pbr_for_site_link
+2915  routing_paused
+2921  pbr_reload_awaiting  - Wait for PBR to come back with the Manager policy in the state we just asked
+2946  pause_routing_impl  - Pause is the reversible alternative to removing managed mode. Nothing is
+2986  undo_routing_pause  - Best-effort return to the running state after a failed pause. It repeats the
+3005  resume_routing_impl
+3029  apply_dnsmasq_policy
+3096  sync_dnsmasq_policy
+3103  clear_dnsmasq_policy
+3107  remove_managed
+3201  apply_system_inner
+3243  apply_system
+3257  disable_managed
+3270  show_config
+3315  set_routing_mode_impl
+3335  config_export
+3349  config_import_impl
+3411  persist_base_config
+3437  base_config_matches
+3451  disabled_runtime_absent
+3463  set_config
+3561  zone_for_network
+3574  coverage_add
+3605  coverage_remove
+3642  run_action
 
 ## ikev2-manager-runtime/lib/package-manager.sh - 319 lines
 
@@ -437,7 +445,7 @@ those whole is cheap enough.
 427  cmd_networks  - List logical OpenWrt networks that have an IPv4 subnet, as name=CIDR lines.
 448  cmd_zones  - List firewall zones as name=network1 network2 lines. Keeping this beside the
 
-## luci-ikev2-manager/client.js - 2308 lines
+## luci-ikev2-manager/client.js - 2394 lines
 
 112  input
 121  splitDnsList
@@ -480,27 +488,29 @@ those whole is cheap enough.
 893  updateSummary
 930  formatRttNode
 946  renderCityPanel
-1060  selectCountry
-1085  updateFilter
-1192  liveCard
-1218  updateConnectionView
-1291  refreshClientState
-1335  materialPicker
-1403  updateAuthFields
-1472  findTunnelDnsProvider
-1482  selectTunnelDnsProvider
-1597  writeClientInput
-1637  runClientInputJob
-1767  segmentBlock  - One block per segment. Everything a block needs - fields,
-1812  segmentProtocol  - The stored protocol summarises the group rather than constraining
-1827  runSegment
-1916  renderSegments
-1932  refreshSegments
-1943  syncDnsVisibility
-1952  updateDnsState
-2122  row
+956  selectServerRecord
+1013  probeCountryServers
+1110  selectCountry
+1135  updateFilter
+1242  liveCard
+1270  updateConnectionView
+1356  refreshClientState
+1402  materialPicker
+1470  updateAuthFields
+1539  findTunnelDnsProvider
+1549  selectTunnelDnsProvider
+1664  writeClientInput
+1704  runClientInputJob
+1834  segmentBlock  - One block per segment. Everything a block needs - fields,
+1879  segmentProtocol  - The stored protocol summarises the group rather than constraining
+1894  runSegment
+1983  renderSegments
+1999  refreshSegments
+2010  syncDnsVisibility
+2019  updateDnsState
+2189  row
 
-## luci-ikev2-manager/ikev2-manager.sh - 2105 lines
+## luci-ikev2-manager/ikev2-manager.sh - 2277 lines
 
 12  uci
 53  die
@@ -572,16 +582,20 @@ those whole is cheap enough.
 1491  auto_recover_action
 1546  client_favorites_action
 1566  probe_servers_action
-1613  self_test_action
-1715  match_ipv4_list
-1719  ip2num
-1723  in_cidr
-1750  match_domain_list
-1776  route_check_action
-1858  sanitized_logs_action
-1877  run_action
+1613  peer_bootstrap_hosts
+1627  wan_dns_servers
+1652  standard_tunnel_dns_servers
+1670  dns_lookup_ipv4_ok
+1682  self_test_action
+1864  match_ipv4_list
+1868  ip2num
+1872  in_cidr
+1899  match_domain_list
+1925  route_check_action
+2007  sanitized_logs_action
+2026  run_action
 
-## luci-ikev2-manager/setup.js - 992 lines
+## luci-ikev2-manager/setup.js - 1014 lines
 
 17  parseStatus
 26  dependenciesReady
@@ -596,15 +610,15 @@ those whole is cheap enough.
 137  validateAddr
 142  domainRuntimeStatus
 175  checkRows
-249  rowPairs
-253  dependencyOverview
-350  indexClients
-363  formatTraffic
-368  policyCheck
-395  refreshList
-622  renderDependencyChecks
-629  updateSetupState
-681  refreshSetupState
+252  rowPairs
+256  dependencyOverview
+353  indexClients
+366  formatTraffic
+371  policyCheck
+398  refreshList
+629  renderDependencyChecks
+636  updateSetupState
+698  refreshSetupState
 
 ## luci-ikev2-manager/shared.js - 2412 lines
 

@@ -60,7 +60,7 @@ python3 ./scripts/test-audit-regressions.py
 ./scripts/test-connect-diagnosis.sh
 
 PYTHONPYCACHEPREFIX="$root/build/pycache" \
-	python3 -m py_compile scripts/pack-ipk.py scripts/optimize-package-assets.py
+	python3 -m py_compile scripts/pack-ipk.py scripts/optimize-package-assets.py scripts/update-iran-lists.py
 
 python3 - <<'PY'
 import json

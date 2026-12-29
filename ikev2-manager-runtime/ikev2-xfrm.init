@@ -11,6 +11,11 @@ is_active() {
 }
 
 start() {
+	if [ "$(uci -q get ikev2-manager.globals.configured 2>/dev/null || echo 0)" = 1 ] &&
+	   [ "$(uci -q get ikev2-manager.domains.paused 2>/dev/null || echo 0)" != 1 ] &&
+	   [ -x /usr/libexec/ikev2-device-routing ]; then
+		/usr/libexec/ikev2-device-routing early-dns >/dev/null 2>&1 || true
+	fi
 	is_active || return 0
 	out_mtu="$(uci -q get ikev2-manager.client.mtu || echo 1400)"
 
